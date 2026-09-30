@@ -1,0 +1,211 @@
+"""
+Feature engineering pipeline (Section 5.4 of the blueprint).
+
+Converts a raw candidate profile into the 8 engineered features that
+feed the three XGBoost readiness models. Every feature here is a
+deliberate domain-informed decision, not a raw passthrough of profile
+data — e.g. CGPA is converted to a branch-relative percentile because
+absolute CGPA isn't comparable across branches with different grading
+norms.
+"""
+
+from dataclasses import dataclass, asdict
+
+
+# Skill seniority weights (Section 5.4) — used for skill_depth_score.
+# Trivial skills barely move the score; genuinely differentiating skills
+# (system design, distributed systems, competitive programming) weight
+# heavily, since they're harder to fake and signal real depth.
+SKILL_WEIGHTS: dict[str, float] = {
+    # Trivial
+    "ms word": 0.05, "powerpoint": 0.05, "excel": 0.1,
+    # Basic
+    "python": 0.4, "java": 0.4, "c++": 0.45, "html": 0.25, "css": 0.25,
+    "c": 0.3, "javascript": 0.4, "typescript": 0.45,
+    # Intermediate
+    "react": 0.6, "node.js": 0.6, "sql": 0.55, "git": 0.4, "rest api": 0.5,
+    "mysql": 0.5, "mongodb": 0.55, "next.js": 0.6, "express": 0.55,
+    "django": 0.55, "flask": 0.5, "fastapi": 0.55,
+    # Advanced
+    "system design": 0.85, "kubernetes": 0.85, "aws": 0.75,
+    "distributed systems": 0.9, "machine learning": 0.7, "docker": 0.7,
+    "microservices": 0.75, "graphql": 0.6,
+    # Expert proxy
+    "competitive programming": 0.95, "raft consensus": 0.95,
+    "compiler design": 0.9, "deep learning": 0.8, "xgboost": 0.75,
+    "pytorch": 0.75, "tensorflow": 0.75,
+}
+
+DEFAULT_SKILL_WEIGHT = 0.3  # unrecognized skills get a moderate default
+
+# Internship tier ordinal mapping — matches companies.tier in the schema
+# (1: FAANG/top-tier, 2: product company, 3: service company)
+INTERNSHIP_TIER_MAX = 3
+
+
+@dataclass
+class CandidateFeatures:
+    cgpa_percentile_in_branch: float
+    skill_depth_score: float
+    cp_rating_normalized: float
+    project_recency_score: float
+    internship_tier: int
+    resume_completeness: float
+    jd_skill_coverage_ratio: float
+    active_applications_count: float
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def to_feature_vector(self) -> list[float]:
+        """Ordered list — must match the column order used at training time."""
+        return [
+            self.cgpa_percentile_in_branch,
+            self.skill_depth_score,
+            self.cp_rating_normalized,
+            self.project_recency_score,
+            self.internship_tier,
+            self.resume_completeness,
+            self.jd_skill_coverage_ratio,
+            self.active_applications_count,
+        ]
+
+
+def compute_skill_depth_score(skills: list[str]) -> float:
+    """
+    Seniority-weighted average of a candidate's skills (Section 5.4).
+    Not a raw count — "MS Word" and "Kubernetes" carry very different
+    signal value, so this reflects depth, not breadth.
+    """
+    if not skills:
+        return 0.0
+    total = sum(SKILL_WEIGHTS.get(s.lower(), DEFAULT_SKILL_WEIGHT) for s in skills)
+    return round(total / len(skills), 4)
+
+
+def compute_cp_rating_normalized(cf_rating: int | None, lc_rating: int | None = None) -> float:
+    """
+    Normalizes competitive programming rating to 0-1.
+    Uses Codeforces rating bands as the primary reference (per blueprint
+    example: CF Expert ~1600 -> 0.7, CF Master ~2000 -> 0.9).
+    A simple min-max style normalization against a realistic ceiling of
+    2400 (CF Grandmaster territory) — ratings above this are rare and
+    clipped to 1.0.
+    """
+    rating = max(cf_rating or 0, lc_rating or 0)
+    if rating <= 0:
+        return 0.0
+    normalized = rating / 2400.0
+    return round(min(normalized, 1.0), 4)
+
+
+def compute_project_recency_score(
+    projects: list[dict], current_year: int = 2026
+) -> float:
+    """
+    Recent projects weight more heavily than old ones (Section 5.4) —
+    a 2026 ML project signals more current relevance than a 2021 one.
+    Uses exponential decay per year of age. relevance is assumed 1.0
+    per project here (JD-specific relevance weighting happens at match
+    time via jd_skill_coverage_ratio, not baked into this feature).
+    """
+    if not projects:
+        return 0.0
+
+    DECAY_RATE = 0.15  # tunable: higher = faster falloff for older projects
+    total = 0.0
+    for project in projects:
+        year = project.get("year", current_year)
+        age = max(current_year - year, 0)
+        decay = pow(1 - DECAY_RATE, age)
+        total += decay
+
+    # Normalize by project count so candidates with many old projects
+    # aren't unfairly boosted over candidates with fewer, recent ones
+    return round(total / len(projects), 4)
+
+
+def compute_internship_tier(internships: list[dict]) -> int:
+    """
+    Ordinal encoding (Section 5.4): 0 = no internship, 1-3 = tier of the
+    BEST internship held (FAANG/tier-1 signals more than a tier-3 startup,
+    even if the candidate also had a tier-3 internship).
+    """
+    if not internships:
+        return 0
+    tiers = [i.get("tier", 0) for i in internships]
+    return max(tiers) if tiers else 0
+
+
+def compute_resume_completeness(parsed_profile: dict) -> float:
+    """
+    Structural quality signal (Section 5.4): what fraction of expected
+    resume sections are actually present. Missing sections indicate
+    either inexperience or poor resume presentation — both worth
+    penalizing lightly, since a strong candidate with a poorly
+    structured resume is a genuine risk for automated ATS shortlisting.
+    """
+    expected_sections = ["name", "email", "cgpa", "skills", "projects", "internships"]
+    present = sum(1 for section in expected_sections if parsed_profile.get(section))
+    return round(present / len(expected_sections), 4)
+
+
+def compute_jd_skill_coverage_ratio(candidate_skills: list[str], jd_skills: list[str]) -> float:
+    """
+    Direct fit measure for a SPECIFIC JD (Section 5.4) — what fraction
+    of the JD's required skills does this candidate actually have.
+    Case-insensitive set intersection.
+    """
+    if not jd_skills:
+        return 0.0
+    candidate_set = {s.lower() for s in candidate_skills}
+    jd_set = {s.lower() for s in jd_skills}
+    overlap = candidate_set & jd_set
+    return round(len(overlap) / len(jd_set), 4)
+
+
+def compute_active_applications_normalized(count: int, max_expected: int = 10) -> float:
+    """
+    More active applications = more shots at eventual placement (Section
+    5.4) — normalized against a realistic ceiling (10 concurrent active
+    applications is already a lot for one student).
+    """
+    return round(min(count / max_expected, 1.0), 4)
+
+
+def compute_cgpa_percentile_in_branch(cgpa: float, branch_cgpas: list[float]) -> float:
+    """
+    CGPA relative to peers in the SAME branch (Section 5.4) — not
+    absolute, since grading norms differ meaningfully by branch (8.0 in
+    CS is not equivalent to 8.0 in Civil). Returns the fraction of
+    branch peers this candidate outperforms.
+    """
+    if not branch_cgpas:
+        return 0.5  # no peer data available — neutral default
+    below_or_equal = sum(1 for c in branch_cgpas if c <= cgpa)
+    return round(below_or_equal / len(branch_cgpas), 4)
+
+
+def build_candidate_features(
+    cgpa: float,
+    branch_cgpas: list[float],
+    skills: list[str],
+    cf_rating: int | None,
+    projects: list[dict],
+    internships: list[dict],
+    parsed_profile: dict,
+    jd_skills: list[str],
+    active_applications_count: int,
+    current_year: int = 2026,
+) -> CandidateFeatures:
+    """Orchestrates all 8 feature computations into one CandidateFeatures object."""
+    return CandidateFeatures(
+        cgpa_percentile_in_branch=compute_cgpa_percentile_in_branch(cgpa, branch_cgpas),
+        skill_depth_score=compute_skill_depth_score(skills),
+        cp_rating_normalized=compute_cp_rating_normalized(cf_rating),
+        project_recency_score=compute_project_recency_score(projects, current_year),
+        internship_tier=compute_internship_tier(internships),
+        resume_completeness=compute_resume_completeness(parsed_profile),
+        jd_skill_coverage_ratio=compute_jd_skill_coverage_ratio(skills, jd_skills),
+        active_applications_count=compute_active_applications_normalized(active_applications_count),
+    )
