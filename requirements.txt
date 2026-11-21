@@ -19,5 +19,6 @@ torch==2.14.0
 numpy==1.26.4
 pandas==3.0.6
 scikit-learn==1.9.1
+scipy==1.17.1
 xgboost==2.0.3
 shap==0.45.0
