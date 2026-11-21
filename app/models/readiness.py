@@ -46,6 +46,9 @@ class ReadinessGap(FeatureImpact):
 
 
 class ReadinessResult(BaseModel):
+    recommendation: str = Field(
+        description="Top recommendation (blueprint Section 5.6): the bottleneck stage and what to fix first"
+    )
     overall_readiness: float = Field(
         description="P(shortlisted) x P(technical | shortlisted) x P(offer | technical)"
     )
@@ -55,8 +58,8 @@ class ReadinessResult(BaseModel):
         description="Every feature's effect on overall readiness, most negative first"
     )
     top_gaps: list[ReadinessGap] = Field(
-        description="Up to 3 actionable gaps, most damaging first, then any hard-to-change "
-        "gap (CGPA) that is among the 3 biggest drags overall"
+        description="Top 3 actionable improvements (blueprint Section 7), most damaging first. "
+        "Hard-to-change drags such as CGPA appear only in feature_impacts"
     )
     strengths: list[FeatureImpact]
     reference: str = Field(description="What the points are measured against")

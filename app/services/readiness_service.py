@@ -146,6 +146,51 @@ def _recommendation(feature: str, value: float) -> str:
     return "Improve this factor."
 
 
+STAGE_NOUNS = {
+    SHORTLISTING.key: "resume shortlisting",
+    TECHNICAL.key: "technical rounds",
+    OFFER.key: "offer conversion",
+}
+ON_TRACK_PROBABILITY = 80.0
+
+
+def _headline_recommendation(stages: list[StageExplanation], gaps: list[ReadinessGap]) -> str:
+    """
+    The single "Top recommendation" of blueprint Section 5.6: name the
+    bottleneck stage (lowest probability relative to the reference
+    candidate) and the top actionable fixes.
+    """
+    relative = {s.key: s.probability / max(s.reference_probability, 1e-6) for s in stages}
+    by_key = {s.key: s for s in stages}
+    bottleneck = by_key[min(relative, key=relative.get)]
+    strongest = by_key[max(relative, key=relative.get)]
+
+    if min(s.probability for s in stages) >= ON_TRACK_PROBABILITY:
+        return (
+            "You are on track at every stage. Keep your strengths current (recent projects, "
+            "contest activity) through placement season."
+        )
+
+    parts: list[str] = []
+    if strongest.key != bottleneck.key and relative[strongest.key] > 1:
+        parts.append(
+            f"Your {STAGE_NOUNS[strongest.key]} chances are good ({strongest.probability:.0f}%). But"
+        )
+    else:
+        parts.append("Overall,")
+    parts.append(
+        f"{STAGE_NOUNS[bottleneck.key]} will be your bottleneck ({bottleneck.probability:.0f}% vs "
+        f"{bottleneck.reference_probability:.0f}% for a typical candidate)."
+    )
+    if gaps:
+        # Prefer gaps that act on the bottleneck stage itself
+        in_bottleneck = [g for g in gaps if bottleneck.name in g.stages]
+        priorities = [g.label.lower() for g in (in_bottleneck or gaps)[:2]]
+        parts.append(f"Priority: {' and '.join(priorities)}.")
+    sentence = " ".join(parts)
+    return sentence[0].upper() + sentence[1:]
+
+
 def _model_inputs(features: CandidateFeatures) -> dict[str, float]:
     """Maps the engineered features onto the model column names."""
     return {
@@ -276,10 +321,9 @@ class ReadinessService:
 
         ranked = sorted(overall_effect, key=overall_effect.get)
         negative = [f for f in ranked if overall_effect[f] * 100 <= -MIN_REPORTED_POINTS]
-        # Lead with what the student can act on. A hard-to-change gap (CGPA) is
-        # still listed, after the actionable ones, if it is among the biggest drags.
+        # Blueprint Section 7: top_gaps = "top 3 actionable improvements".
+        # Hard-to-change drags (CGPA) stay visible in feature_impacts.
         gap_features = [f for f in negative if f not in NOT_ACTIONABLE][:TOP_N_GAPS]
-        gap_features += [f for f in negative[:TOP_N_GAPS] if f in NOT_ACTIONABLE]
         gaps = [
             ReadinessGap(
                 **impact(f),
@@ -294,6 +338,7 @@ class ReadinessService:
         ][:TOP_N_STRENGTHS]
 
         return ReadinessResult(
+            recommendation=_headline_recommendation(stages, gaps),
             overall_readiness=round(overall * 100, 2),
             reference_overall_readiness=round(overall_reference * 100, 2),
             stages=stages,

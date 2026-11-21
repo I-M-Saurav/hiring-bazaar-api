@@ -75,6 +75,7 @@ if __name__ == "__main__":
             print(f"  {stage.name:<20} {stage.probability:5.1f}%  (reference {stage.reference_probability:.1f}%)")
             for c in stage.contributions:
                 print(f"      {c.points:+6.1f} pts  {c.label:<27} {c.value_display}")
+        print(f"  Recommendation: {result.recommendation}")
         print("  Top gaps (effect on overall readiness):")
         for gap in result.top_gaps:
             flag = "" if gap.actionable else "  [hard to change]"
