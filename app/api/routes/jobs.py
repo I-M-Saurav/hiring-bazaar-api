@@ -3,8 +3,11 @@ Job description and matching endpoints (blueprint Section 8):
   POST /api/jd     create a JD, store its embedding, preview the eligible pool
   POST /api/match  bi-encoder retrieval -> cross-encoder rerank -> hard constraints
 
-Auth (recruiter for /jd; tpo or recruiter for /match) arrives with Supabase
-Auth in Week 4.
+Auth (app/core/auth.py):
+  /jd     recruiters only; the JD is always owned by the calling recruiter.
+  /match  the JD's own recruiter, or a TPO of the JD's college. When the JD
+          belongs to a college, only that college's candidates are returned
+          (a hard constraint, applied with the others after ML ranking).
 """
 
 import math
@@ -12,6 +15,7 @@ import math
 from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import AuthUser, can_manage_jd, require_roles
 from app.models.matching import (
     AppliedConstraints,
     JDCreateRequest,
@@ -39,6 +43,7 @@ router = APIRouter(prefix="/api", tags=["jobs"])
 async def create_jd(
     request: JDCreateRequest,
     repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("recruiter")),
 ) -> JDCreateResponse:
     def work() -> JDCreateResponse:
         jd_text = build_jd_text(request.title, request.description, request.required_skills)
@@ -54,7 +59,7 @@ async def create_jd(
             "package_lpa": request.package_lpa,
             "location": request.location,
             "college_id": college_id,
-            "recruiter_id": str(request.recruiter_id) if request.recruiter_id else None,
+            "recruiter_id": user.id,  # never taken from the request body
             "status": "active",
             "embedding": embedding,
         })
@@ -86,6 +91,7 @@ def _skill_overlap(candidate_skills: list[str], required: list[str]) -> tuple[fl
 async def match_candidates(
     request: MatchRequest,
     repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("tpo", "recruiter")),
 ) -> MatchResponse:
     jd_id = str(request.jd_id)
 
@@ -93,6 +99,11 @@ async def match_candidates(
         jd = repository.get_jd(jd_id)
         if jd is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"JD {jd_id} not found.")
+        if not can_manage_jd(user, jd):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the JD's recruiter or a TPO of its college can run matching for it.",
+            )
 
         required = skill_names(jd.get("required_skills"))
         overrides = request.constraints
@@ -113,6 +124,9 @@ async def match_candidates(
         )
         profiles = repository.get_candidates([r["candidate_id"] for r in ranked])
         eligible = apply_constraints(ranked, profiles, constraints)
+        if jd.get("college_id"):
+            # A college's JD is matched only against that college's candidates.
+            eligible = [r for r in eligible if profiles[r["candidate_id"]].get("college_id") == jd["college_id"]]
 
         candidates: list[MatchedCandidate] = []
         for rank, result in enumerate(eligible, start=1):

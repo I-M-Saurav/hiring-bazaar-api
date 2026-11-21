@@ -1,8 +1,9 @@
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
+from app.core.auth import AuthUser, require_roles
 from app.core.config import get_settings
 from app.models.resume import ParsedResumeResponse
 from app.services.resume_parser import ResumeParser
@@ -21,7 +22,10 @@ _parser = ResumeParser()
     status_code=status.HTTP_200_OK,
     summary="Parse an uploaded PDF resume into a structured candidate profile",
 )
-async def parse_resume(file: UploadFile = File(...)) -> ParsedResumeResponse:
+async def parse_resume(
+    file: UploadFile = File(...),
+    _: AuthUser = Depends(require_roles("candidate", "tpo")),
+) -> ParsedResumeResponse:
     settings = get_settings()
 
     if file.content_type != "application/pdf":

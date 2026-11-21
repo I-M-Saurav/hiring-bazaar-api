@@ -3,8 +3,8 @@ Candidate endpoints (blueprint Section 8):
   POST /api/embed-candidate          build profile text, embed, store in pgvector
   GET  /api/readiness/{candidate_id} three sub-scores + SHAP breakdown + top gaps
 
-Auth (candidate: own readiness only; tpo: any) arrives with Supabase Auth in
-Week 4. Until then these endpoints are open, like /api/parse-resume.
+Auth: a candidate may act only on themselves; a TPO only on candidates of
+their own college (app/core/auth.py). Recruiters cannot call these.
 
 Model inference and Supabase calls are synchronous, so each handler runs its
 work in a thread pool instead of blocking the event loop.
@@ -16,6 +16,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
+from app.core.auth import AuthUser, can_access_candidate, require_roles
 from app.models.candidate import (
     EmbedCandidateRequest,
     EmbedCandidateResponse,
@@ -35,6 +36,13 @@ def _not_found(candidate_id: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Candidate {candidate_id} not found.")
 
 
+def _forbidden() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="You can access only your own profile, or, as a TPO, your college's candidates.",
+    )
+
+
 @router.post(
     "/embed-candidate",
     response_model=EmbedCandidateResponse,
@@ -43,6 +51,7 @@ def _not_found(candidate_id: str) -> HTTPException:
 async def embed_candidate(
     request: EmbedCandidateRequest,
     repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("candidate", "tpo")),
 ) -> EmbedCandidateResponse:
     candidate_id = str(request.candidate_id)
 
@@ -50,6 +59,8 @@ async def embed_candidate(
         candidate = repository.get_candidate(candidate_id)
         if candidate is None:
             raise _not_found(candidate_id)
+        if not can_access_candidate(user, candidate):
+            raise _forbidden()
         profile_text = build_profile_text(candidate)
         if not profile_text:
             raise HTTPException(
@@ -93,6 +104,7 @@ def _readiness_row(candidate_id: str, result: ReadinessResult, computed_at: str)
 async def get_readiness(
     candidate_id: UUID,
     repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("candidate", "tpo")),
 ) -> ReadinessResponse:
     cid = str(candidate_id)
 
@@ -100,6 +112,8 @@ async def get_readiness(
         candidate = repository.get_candidate(cid)
         if candidate is None:
             raise _not_found(cid)
+        if not can_access_candidate(user, candidate):
+            raise _forbidden()
         try:
             service = get_readiness_service()
         except (FileNotFoundError, ValueError) as exc:

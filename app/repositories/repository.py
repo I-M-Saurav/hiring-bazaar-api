@@ -40,11 +40,14 @@ class RepositoryUnavailableError(RuntimeError):
 
 
 class Repository(Protocol):
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        """users row: id, email, role, college_id, company_id."""
+
     def get_candidate(self, candidate_id: str) -> dict[str, Any] | None:
         """Candidate row plus `email` and `college_id` from users."""
 
     def get_candidates(self, candidate_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """candidate_id -> candidate row, for the given ids."""
+        """candidate_id -> candidate row (with college_id from users), for the given ids."""
 
     def list_candidates_for_eligibility(self, college_id: str | None) -> list[dict[str, Any]]:
         """id, cgpa, branch, backlogs for every candidate (optionally one college)."""
@@ -85,6 +88,16 @@ class SupabaseRepository:
         except (httpx.HTTPError, APIError, OSError) as exc:
             raise RepositoryUnavailableError(f"Database request failed: {exc}") from exc
 
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        response = self._run(lambda: (
+            self._client.table("users")
+            .select("id, email, role, college_id, company_id")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+        ))
+        return dict(response.data[0]) if response.data else None
+
     def get_candidate(self, candidate_id: str) -> dict[str, Any] | None:
         response = self._run(lambda: (
             self._client.table("candidates")
@@ -106,11 +119,16 @@ class SupabaseRepository:
             return {}
         response = self._run(lambda: (
             self._client.table("candidates")
-            .select("id, name, branch, cgpa, backlogs, skills")
+            .select("id, name, branch, cgpa, backlogs, skills, users(college_id)")
             .in_("id", candidate_ids)
             .execute()
         ))
-        return {row["id"]: row for row in response.data}
+        rows: dict[str, dict[str, Any]] = {}
+        for row in response.data:
+            row = dict(row)
+            row["college_id"] = (row.pop("users", None) or {}).get("college_id")
+            rows[row["id"]] = row
+        return rows
 
     def list_candidates_for_eligibility(self, college_id: str | None) -> list[dict[str, Any]]:
         def query():
@@ -163,7 +181,7 @@ class SupabaseRepository:
         response = self._run(lambda: (
             self._client.table("job_descriptions")
             .select("id, title, description, required_skills, min_cgpa, allowed_branches, "
-                    "max_backlogs, college_id, status")
+                    "max_backlogs, college_id, recruiter_id, status")
             .eq("id", jd_id)
             .limit(1)
             .execute()

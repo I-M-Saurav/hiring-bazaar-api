@@ -64,8 +64,7 @@ class JDCreateRequest(BaseModel):
     max_backlogs: int = Field(default=0, ge=0)
     package_lpa: float | None = Field(default=None, ge=0)
     location: str | None = None
-    college_id: UUID | None = None
-    recruiter_id: UUID | None = None
+    college_id: UUID | None = Field(default=None, description="College the JD is posted to")
 
 
 class JDCreateResponse(BaseModel):
