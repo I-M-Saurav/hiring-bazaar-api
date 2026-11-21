@@ -38,8 +38,10 @@ SKILL_WEIGHTS: dict[str, float] = {
 
 DEFAULT_SKILL_WEIGHT = 0.3  # unrecognized skills get a moderate default
 
-# Internship tier ordinal mapping — matches companies.tier in the schema
-# (1: FAANG/top-tier, 2: product company, 3: service company)
+# companies.tier in the schema: 1 = FAANG/top-tier, 2 = product company,
+# 3 = service company (lower number = stronger company). The model feature
+# is the reverse ordinal so that higher = stronger: 3 = FAANG, 2 = product,
+# 1 = service, 0 = no internship.
 INTERNSHIP_TIER_MAX = 3
 
 
@@ -127,14 +129,26 @@ def compute_project_recency_score(
 
 def compute_internship_tier(internships: list[dict]) -> int:
     """
-    Ordinal encoding (Section 5.4): 0 = no internship, 1-3 = tier of the
-    BEST internship held (FAANG/tier-1 signals more than a tier-3 startup,
-    even if the candidate also had a tier-3 internship).
+    Ordinal encoding (Section 5.4) of the BEST internship held, where
+    higher = stronger: 3 = FAANG/top-tier, 2 = product company,
+    1 = service company, 0 = no internship. A FAANG internship signals
+    more than a service-company one, even if the candidate held both.
+
+    Input dicts carry the schema's companies.tier (1 = strongest), so each
+    is inverted to 4 - tier before taking the max. An internship with a
+    missing or unrecognised tier still counts as an internship and gets
+    the lowest non-zero strength (1).
     """
     if not internships:
         return 0
-    tiers = [i.get("tier", 0) for i in internships]
-    return max(tiers) if tiers else 0
+    strengths = []
+    for internship in internships:
+        company_tier = internship.get("tier")
+        if company_tier in (1, 2, 3):
+            strengths.append(INTERNSHIP_TIER_MAX + 1 - company_tier)
+        else:
+            strengths.append(1)
+    return max(strengths)
 
 
 def compute_resume_completeness(parsed_profile: dict) -> float:

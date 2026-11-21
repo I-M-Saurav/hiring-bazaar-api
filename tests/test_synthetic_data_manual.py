@@ -1,9 +1,11 @@
 import sys
 from pathlib import Path
+from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from app.services.synthetic_data_generator import generate_dataset
+from app.services.data_export import export_to_csv
+from app.services.synthetic_data_generator import BRANCHES, generate_dataset
 
 if __name__ == "__main__":
     dataset = generate_dataset(n=800, seed=42)
@@ -17,6 +19,7 @@ if __name__ == "__main__":
 
     print("=" * 60)
     print("VALIDATING TARGET CORRELATIONS (Section 10):")
+    print("('placed' = shortlisted; small-n subgroups are noisy at 800 rows)")
     print("=" * 60)
 
     high_cgpa_high_skill = [c for c in dataset if c.cgpa > 8.5 and c.skill_depth_score > 0.7]
@@ -45,13 +48,20 @@ if __name__ == "__main__":
 
     print()
     print("=" * 60)
+    print("BRANCH GRADING NORMS (why CGPA is converted to a percentile):")
+    print("=" * 60)
+    for branch in BRANCHES:
+        members = [c for c in dataset if c.branch == branch]
+        print(f"  {branch:<11} n={len(members):<4} mean CGPA {mean(c.cgpa for c in members):.2f}"
+              f"  shortlist rate {rate(members, lambda c: c.shortlisted):.2f}")
+
+    print()
+    print("=" * 60)
     print("OVERALL DATASET STATS:")
     print("=" * 60)
     print(f"Shortlist rate: {rate(dataset, lambda c: c.shortlisted):.2%}")
     print(f"Technical clear rate (of shortlisted): {rate([c for c in dataset if c.shortlisted], lambda c: c.technical_cleared):.2%}")
     print(f"Offer rate (of technical_cleared): {rate([c for c in dataset if c.technical_cleared], lambda c: c.offer_made):.2%}")
 
-
-    from app.services.data_export import export_to_csv
     export_to_csv(dataset, "data/synthetic_candidates.csv")
     print(f"\nSaved {len(dataset)} candidates to data/synthetic_candidates.csv")
