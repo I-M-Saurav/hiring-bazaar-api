@@ -8,7 +8,7 @@ from app.services.data_export import export_to_csv
 from app.services.synthetic_data_generator import BRANCHES, generate_dataset
 
 if __name__ == "__main__":
-    dataset = generate_dataset(n=800, seed=42)
+    dataset = generate_dataset(n=4000, seed=42)
 
     print(f"Generated {len(dataset)} synthetic candidates\n")
 
@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
     print("=" * 60)
     print("VALIDATING TARGET CORRELATIONS (Section 10):")
-    print("('placed' = shortlisted; small-n subgroups are noisy at 800 rows)")
+    print("('placed' = shortlisted; subgroups with small n are noisy)")
     print("=" * 60)
 
     high_cgpa_high_skill = [c for c in dataset if c.cgpa > 8.5 and c.skill_depth_score > 0.7]

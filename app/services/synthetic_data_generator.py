@@ -320,7 +320,7 @@ def generate_synthetic_candidate(rng: random.Random, current_year: int = CURRENT
     )
 
 
-def generate_dataset(n: int = 800, seed: int = 42) -> list[SyntheticCandidate]:
+def generate_dataset(n: int = 4000, seed: int = 42) -> list[SyntheticCandidate]:
     """
     Generates n synthetic candidates with a fixed seed for reproducibility,
     then computes each candidate's empirical CGPA percentile against the
