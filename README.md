@@ -36,7 +36,7 @@ uvicorn app.main:app --reload                   # http://127.0.0.1:8000/docs
 | `SUPABASE_URL` | project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | **secret**; backend only, bypasses RLS |
 | `SUPABASE_ANON_KEY` | public key |
-| `CORS_ALLOWED_ORIGINS` | JSON list, default `["http://localhost:3000"]` |
+| `CORS_ALLOWED_ORIGINS` | comma-separated URLs (a JSON list also works), default `http://localhost:3000` |
 | `ENVIRONMENT` | `production` hides `/docs` and internal error details |
 | `WARM_UP_MODELS` | `true` (default) loads all models at startup in the background |
 
@@ -66,7 +66,7 @@ points Railway at it and health-checks `/health`.
 1. Railway → New Project → Deploy from GitHub repo → `hiring-bazaar-api`.
 2. Variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`,
    `ENVIRONMENT=production`,
-   `CORS_ALLOWED_ORIGINS=["https://<your-vercel-domain>"]`.
+   `CORS_ALLOWED_ORIGINS=https://<your-vercel-domain>` (comma-separate several).
 3. Settings → Networking → Generate Domain. Use it as the frontend's
    `NEXT_PUBLIC_API_URL`.
 4. Memory: the models need about 1.5–2 GB RAM; the service runs one worker.
