@@ -4,11 +4,20 @@ pydantic==2.7.4
 pydantic-settings==2.3.4
 python-multipart==0.0.9
 pdfplumber==0.11.1
-spacy==3.7.5
 python-dotenv==1.0.1
 supabase==2.5.1
+
+# NLP (spaCy/thinc require numpy < 2.0)
+spacy==3.7.5
+en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.7.1/en_core_web_lg-3.7.1-py3-none-any.whl#sha256=ab70aeb6172cde82508f7739f35ebc9918a3d07debeed637403c8f794ba3d3dc
+
+# Embeddings / reranking
 sentence-transformers==6.1.0
 torch==2.14.0
+
+# ML / readiness models (do not upgrade numpy, xgboost or shap independently)
 numpy==1.26.4
+pandas==3.0.6
+scikit-learn==1.9.1
 xgboost==2.0.3
 shap==0.45.0

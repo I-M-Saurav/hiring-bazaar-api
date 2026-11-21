@@ -6,3 +6,5 @@ __pycache__/
 *.egg-info/
 .DS_Store
 data/*.csv
+app/ml/trained_models/*.json
+app/ml/trained_models/*.pkl
