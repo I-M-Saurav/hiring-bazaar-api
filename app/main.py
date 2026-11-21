@@ -1,8 +1,10 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.api.routes import resume
+from app.api.routes import candidates, jobs, resume
 from app.core.config import get_settings
+from app.repositories.repository import RepositoryUnavailableError
 
 settings = get_settings()
 
@@ -21,6 +23,17 @@ app.add_middleware(
 )
 
 app.include_router(resume.router)
+app.include_router(candidates.router)
+app.include_router(jobs.router)
+
+
+@app.exception_handler(RepositoryUnavailableError)
+async def database_unavailable(_: Request, exc: RepositoryUnavailableError) -> JSONResponse:
+    """The database is down or unreachable: a 503 the client can retry, not a 500."""
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Database unavailable. Try again shortly.", "error": str(exc)[:300]},
+    )
 
 
 @app.get("/", tags=["health"])

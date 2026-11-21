@@ -210,6 +210,29 @@ def compute_target_jd_coverage(candidate_skills: list[str], target_jds: list[Tar
     return round(sum(ratios) / len(ratios), 4) if ratios else 0.0
 
 
+_BRANCH_ALIASES: dict[str, str] = {
+    "cse": "CSE", "cs": "CSE", "computer science": "CSE",
+    "computer science and engineering": "CSE", "computer science & engineering": "CSE",
+    "ece": "ECE", "electronics and communication": "ECE", "electronics & communication": "ECE",
+    "electronics and communication engineering": "ECE", "electronics & communication engineering": "ECE",
+    "ee": "Electrical", "eee": "Electrical", "electrical": "Electrical", "electrical engineering": "Electrical",
+    "me": "Mechanical", "mechanical": "Mechanical", "mechanical engineering": "Mechanical",
+    "ce": "Civil", "civil": "Civil", "civil engineering": "Civil",
+    "che": "Chemical", "chemical": "Chemical", "chemical engineering": "Chemical",
+}
+
+
+def normalize_branch(branch: str | None) -> str:
+    """
+    Canonical branch code, so "Computer Science", "CSE" and "computer science
+    and engineering" compare equal. Unknown names are returned stripped and
+    lower-cased, so they still match themselves. Used by branch_match and by
+    the constraint filter: any comparison of branch names must go through it.
+    """
+    key = " ".join((branch or "").strip().lower().split())
+    return _BRANCH_ALIASES.get(key, key)
+
+
 def compute_branch_match(branch: str | None, target_jds: list[TargetJD]) -> float:
     """
     Share of target JDs whose branch filter admits this candidate (Section
@@ -222,11 +245,11 @@ def compute_branch_match(branch: str | None, target_jds: list[TargetJD]) -> floa
     """
     if not target_jds:
         return 1.0
-    candidate_branch = (branch or "").strip().lower()
+    candidate_branch = normalize_branch(branch)
     open_to_candidate = sum(
         1 for jd in target_jds
         if not jd.allowed_branches
-        or candidate_branch in {b.strip().lower() for b in jd.allowed_branches}
+        or candidate_branch in {normalize_branch(b) for b in jd.allowed_branches}
     )
     return round(open_to_candidate / len(target_jds), 4)
 

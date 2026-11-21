@@ -11,12 +11,35 @@ non-ML, rule-based filtering step.
 
 from dataclasses import dataclass
 
+from app.services.feature_engineering import normalize_branch
+
 
 @dataclass
 class MatchConstraints:
     min_cgpa: float = 0.0
-    allowed_branches: list[str] | None = None  # None = no restriction
+    allowed_branches: list[str] | None = None  # None or empty = no restriction
     max_backlogs: int = 0
+
+
+def is_eligible(profile: dict, constraints: MatchConstraints) -> bool:
+    """
+    One candidate against the hard rules. A missing CGPA cannot be verified
+    against a cutoff, so it fails any positive min_cgpa. Branch names are
+    compared via normalize_branch ("Computer Science" == "CSE").
+    """
+    cgpa = profile.get("cgpa")
+    if constraints.min_cgpa > 0 and (cgpa is None or cgpa < constraints.min_cgpa):
+        return False
+
+    if constraints.allowed_branches:
+        allowed = {normalize_branch(b) for b in constraints.allowed_branches}
+        if normalize_branch(profile.get("branch")) not in allowed:
+            return False
+
+    if (profile.get("backlogs") or 0) > constraints.max_backlogs:
+        return False
+
+    return True
 
 
 def apply_constraints(
@@ -36,24 +59,11 @@ def apply_constraints(
         constraints: the JD's eligibility rules
     """
     filtered = []
-
     for candidate in ranked_candidates:
-        candidate_id = candidate["candidate_id"]
-        profile = candidate_profiles.get(candidate_id)
-
+        profile = candidate_profiles.get(candidate["candidate_id"])
         if profile is None:
             # No profile data available — cannot verify eligibility, skip
             continue
-
-        if profile.get("cgpa") is not None and profile["cgpa"] < constraints.min_cgpa:
-            continue
-
-        if constraints.allowed_branches and profile.get("branch") not in constraints.allowed_branches:
-            continue
-
-        if (profile.get("backlogs") or 0) > constraints.max_backlogs:
-            continue
-
-        filtered.append(candidate)
-
+        if is_eligible(profile, constraints):
+            filtered.append(candidate)
     return filtered

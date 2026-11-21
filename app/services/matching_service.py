@@ -20,12 +20,18 @@ separately at the API layer, after this pipeline returns ranked
 results — kept separate because constraints are deterministic policy
 rules, not relevance signals, and mixing them into the ML ranking
 would distort it (see Section 5.2 of the blueprint).
+
+Retrieval goes through a Repository (production: the match_candidates()
+RPC on Supabase), so the pipeline can be exercised without a live
+database.
 """
 
-from app.core.supabase_client import get_supabase_client
+from app.repositories.repository import Repository, get_supabase_repository
 from app.services.embedding_service import get_embedding_service
 from app.services.profile_text_builder import build_jd_text
 from app.services.reranking_service import get_reranking_service
+
+DEFAULT_STAGE1_K = 25  # blueprint Section 5.2
 
 
 class CandidateRetrievalResult:
@@ -39,8 +45,8 @@ class CandidateRetrievalResult:
 
 
 class MatchingService:
-    def __init__(self):
-        self._client = get_supabase_client()
+    def __init__(self, repository: Repository | None = None):
+        self._repository = repository or get_supabase_repository()
         self._embedding_service = get_embedding_service()
 
     def retrieve_top_k_candidates(
@@ -48,7 +54,7 @@ class MatchingService:
         jd_title: str,
         jd_description: str,
         required_skills: list[str],
-        k: int = 25,
+        k: int = DEFAULT_STAGE1_K,
     ) -> list[CandidateRetrievalResult]:
         """
         Stage 1 — Bi-Encoder Retrieval.
@@ -59,18 +65,13 @@ class MatchingService:
         jd_text = build_jd_text(jd_title, jd_description, required_skills)
         jd_embedding = self._embedding_service.embed_text(jd_text)
 
-        response = self._client.rpc(
-            "match_candidates",
-            {"query_embedding": jd_embedding, "match_count": k},
-        ).execute()
-
         return [
             CandidateRetrievalResult(
                 candidate_id=row["candidate_id"],
                 similarity=row["similarity"],
                 profile_text=row["profile_text"],
             )
-            for row in response.data
+            for row in self._repository.search_similar_candidates(jd_embedding, k)
         ]
 
     def match_candidates_to_jd(
@@ -78,7 +79,7 @@ class MatchingService:
         jd_title: str,
         jd_description: str,
         required_skills: list[str],
-        stage1_k: int = 25,
+        stage1_k: int = DEFAULT_STAGE1_K,
     ) -> list[dict]:
         """
         Full two-stage matching pipeline.
@@ -89,7 +90,6 @@ class MatchingService:
         useful both for debugging and for demonstrating in an interview
         exactly what each stage contributes.
         """
-        # Stage 1: bi-encoder retrieval
         stage1_results = self.retrieve_top_k_candidates(
             jd_title=jd_title,
             jd_description=jd_description,
@@ -100,16 +100,11 @@ class MatchingService:
         if not stage1_results:
             return []
 
-        # Stage 2: cross-encoder reranking, applied only to the Stage 1 shortlist
         jd_text = build_jd_text(jd_title, jd_description, required_skills)
-        reranker = get_reranking_service()
+        reranked = get_reranking_service().rerank(
+            jd_text, [(result.candidate_id, result.profile_text) for result in stage1_results]
+        )
 
-        candidate_pairs = [
-            (result.candidate_id, result.profile_text) for result in stage1_results
-        ]
-        reranked = reranker.rerank(jd_text, candidate_pairs)
-
-        # Lookups to merge both stages' scores into the final output
         bi_encoder_scores = {r.candidate_id: r.similarity for r in stage1_results}
         profile_texts = {r.candidate_id: r.profile_text for r in stage1_results}
 
