@@ -210,7 +210,7 @@ def compute_target_jd_coverage(candidate_skills: list[str], target_jds: list[Tar
     return round(sum(ratios) / len(ratios), 4) if ratios else 0.0
 
 
-_BRANCH_ALIASES: dict[str, str] = {
+BRANCH_ALIASES: dict[str, str] = {
     "cse": "CSE", "cs": "CSE", "computer science": "CSE",
     "computer science and engineering": "CSE", "computer science & engineering": "CSE",
     "ece": "ECE", "electronics and communication": "ECE", "electronics & communication": "ECE",
@@ -230,7 +230,7 @@ def normalize_branch(branch: str | None) -> str:
     the constraint filter: any comparison of branch names must go through it.
     """
     key = " ".join((branch or "").strip().lower().split())
-    return _BRANCH_ALIASES.get(key, key)
+    return BRANCH_ALIASES.get(key, key)
 
 
 def compute_branch_match(branch: str | None, target_jds: list[TargetJD]) -> float:

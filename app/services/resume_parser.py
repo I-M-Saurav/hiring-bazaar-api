@@ -1,6 +1,11 @@
 import re
 from dataclasses import dataclass, field
 
+from app.services.feature_engineering import BRANCH_ALIASES, compute_resume_completeness
+from app.services.resume_entries import parse_cp_handles, parse_internships, parse_projects
+from app.services.resume_sections import segment
+from app.services.skill_extractor import SkillExtractor, get_skill_extractor  # noqa: F401 (SkillExtractor re-exported)
+
 
 @dataclass
 class ParsedContactInfo:
@@ -178,62 +183,35 @@ class NameExtractor:
         capitalized = sum(1 for w in words if w[:1].isupper())
         return capitalized >= len(words) - 1
 
-class SkillExtractor:
+def extract_branch(text: str) -> str | None:
     """
-    Stage 2 (skill extraction) of the resume parsing pipeline.
-
-    Matches against the curated skill vocabulary using two techniques:
-      1. Multi-word phrase matching (e.g. "Next.js", "System Design") —
-         checked first since longer matches are more specific.
-      2. Single-token matching against word boundaries — catches skills
-         mentioned inline within sentences (e.g. "...using Go with Raft
-         consensus..." inside a project bullet, not just a Skills section).
-
-    This is the "EntityRuler-style pattern matching" half of the hybrid
-    approach in Section 5.1. The "semantic similarity lookup" half is
-    added in Week 2 once the bi-encoder (all-MiniLM-L6-v2) is available —
-    that will catch skills phrased in ways this vocabulary doesn't
-    explicitly list (paraphrases, unseen synonyms).
+    Branch code (CSE, ECE, Electrical, ...) from the first matching branch
+    name. Only full names are searched ("Electronics & Communication
+    Engineering", "Mechanical"); two-letter codes such as "CE" or "ME" are
+    too ambiguous in free text.
     """
+    lowered = " ".join(text.lower().split())
+    for alias in sorted((a for a in BRANCH_ALIASES if len(a) >= 5), key=len, reverse=True):
+        if re.search(r"(?<![a-z])" + re.escape(alias) + r"(?![a-z])", lowered):
+            return BRANCH_ALIASES[alias]
+    return None
 
-    def __init__(self):
-        from app.services.skill_vocabulary import ALIAS_TO_CANONICAL
 
-        self._alias_lookup = ALIAS_TO_CANONICAL
-        # Sort aliases by word count (longest first) so multi-word skills
-        # like "system design" are matched before their component words
-        # would otherwise be checked individually.
-        self._sorted_aliases = sorted(
-            self._alias_lookup.keys(), key=lambda s: -len(s.split())
-        )
-
-    def extract(self, text: str) -> list[str]:
-        text_lower = text.lower()
-        found_canonical: set[str] = set()
-
-        for alias in self._sorted_aliases:
-            # Exclude alphanumeric AND +/# from boundaries, so "C" inside
-            # "C++" or "C#" doesn't falsely match standalone "C".
-            pattern = (
-                r"(?<![a-zA-Z0-9+#])"
-                + re.escape(alias)
-                + r"(?![a-zA-Z0-9+#])"
-            )
-            if re.search(pattern, text_lower):
-                found_canonical.add(self._alias_lookup[alias])
-
-        return sorted(found_canonical)
 class ResumeParser:
     """
-    Orchestrates the full resume parsing pipeline:
-      1. PDF -> raw text (ResumeTextExtractor)
-      2. Structured field extraction (PatternFieldExtractor, NameExtractor)
-      3. Skill extraction (SkillExtractor)
+    Orchestrates the full resume parsing pipeline (blueprint Section 5.1):
+      1. PDF -> raw text (ResumeTextExtractor, pdfplumber)
+      2. Section segmentation (resume_sections)
+      3. Contact fields: patterns + spaCy NER for the name (PatternFieldExtractor, NameExtractor)
+      4. Skills: vocabulary patterns + bi-encoder semantic matching (skill_extractor)
+      5. Projects, internships (spaCy NER for company names) and CP handles (resume_entries)
     """
 
-    def __init__(self):
+    def __init__(self, skill_extractor: SkillExtractor | None = None):
         self._nlp = None  # lazy-loaded, spaCy model load is expensive
-        self._skill_extractor = SkillExtractor()
+        # None = the default hybrid extractor. Evaluation passes
+        # SkillExtractor() (no semantic layer) for the pattern-only ablation.
+        self._skill_extractor = skill_extractor
 
     def _get_nlp(self):
         if self._nlp is None:
@@ -242,33 +220,45 @@ class ResumeParser:
         return self._nlp
 
     def parse(self, pdf_path: str) -> dict:
-        """
-        Full pipeline: returns a dict matching the structured profile
-        shape from Section 5.1 of the blueprint (subset — projects,
-        internships, cp_handles added in a later pass).
-        """
-        raw = ResumeTextExtractor.extract(pdf_path)
-        name_extractor = NameExtractor(self._get_nlp())
+        """Full pipeline on a PDF file."""
+        return self.parse_raw(ResumeTextExtractor.extract(pdf_path))
 
-        contact_info = ParsedContactInfo(
-            name=name_extractor.extract(raw),
-            email=PatternFieldExtractor.extract_email(raw.full_text),
-            phone=PatternFieldExtractor.extract_phone(raw.full_text),
-            cgpa=PatternFieldExtractor.extract_cgpa(raw.full_text),
-            graduation_year=PatternFieldExtractor.extract_graduation_year(raw.full_text),
-        )
+    def parse_text(self, text: str) -> dict:
+        """Full pipeline on plain resume text (used for datasets without PDFs)."""
+        lines = [line.strip() for line in re.split(r"[\r\n]+", text) if line.strip()]
+        return self.parse_raw(RawResumeText(full_text="\n".join(lines), page_count=0, lines=lines))
 
-        skills = self._skill_extractor.extract(raw.full_text)
+    def parse_raw(self, raw: RawResumeText) -> dict:
+        nlp = self._get_nlp()
+        sections = segment(raw.lines)
+        skill_extractor = self._skill_extractor or get_skill_extractor()
 
-        return {
-            "name": contact_info.name,
-            "email": contact_info.email,
-            "phone": contact_info.phone,
-            "cgpa": contact_info.cgpa,
-            "graduation_year": contact_info.graduation_year,
-            "skills": skills,
+        skill_matches, unrecognised = skill_extractor.extract_from_sections(sections, raw.full_text)
+        projects = parse_projects(sections.lines("projects"), skill_extractor.extract)
+        internships = parse_internships(sections.lines("experience"), nlp)
+        cp_handles = parse_cp_handles(raw.full_text)
+
+        profile = {
+            "name": NameExtractor(nlp).extract(raw),
+            "email": PatternFieldExtractor.extract_email(raw.full_text),
+            "phone": PatternFieldExtractor.extract_phone(raw.full_text),
+            "cgpa": PatternFieldExtractor.extract_cgpa(raw.full_text),
+            "branch": extract_branch("\n".join(sections.header + sections.lines("education")) or raw.full_text),
+            "graduation_year": PatternFieldExtractor.extract_graduation_year(raw.full_text),
+            "skills": [m.skill for m in skill_matches],
+            "skill_evidence": [
+                {"skill": m.skill, "method": m.method, "evidence": m.evidence, "score": m.score}
+                for m in skill_matches
+            ],
+            "unrecognised_skill_phrases": unrecognised,
+            "projects": projects,
+            "internships": internships,
+            "cp_handles": cp_handles,
+            "sections_found": sections.found,
             "page_count": raw.page_count,
         }
+        profile["resume_completeness_score"] = compute_resume_completeness(profile)
+        return profile
 
     def parse_contact_info(self, pdf_path: str) -> tuple[RawResumeText, ParsedContactInfo]:
         """Kept for backward compatibility with the Stage A test script."""

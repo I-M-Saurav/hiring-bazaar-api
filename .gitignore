@@ -8,3 +8,5 @@ __pycache__/
 data/*.csv
 app/ml/trained_models/*.json
 app/ml/trained_models/*.pkl
+
+data/parser_eval/pdfs/
