@@ -30,18 +30,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import pandas as pd
 
+from app.ml.model_registry import OFFER
 from app.ml.train_technical_model import out_of_fold_technical_scores
 from app.ml.training_utils import SYNTHETIC_DATA_PATH, save_model, train_and_report
 
-FEATURE_COLUMNS = [
-    "technical_score",
-    "internship_tier",
-    "resume_completeness",
-    "active_applications_normalized",
-]
-TARGET_COLUMN = "offer_made"
-ORACLE_COLUMN = "p_offer"  # simulator's true probability - diagnostics only
-MODEL_FILENAME = "offer_model.json"
+FEATURE_COLUMNS = list(OFFER.feature_columns)
+TARGET_COLUMN = OFFER.target_column
+ORACLE_COLUMN = OFFER.oracle_column  # diagnostics only
+MODEL_FILENAME = OFFER.model_filename
 
 
 def main() -> None:

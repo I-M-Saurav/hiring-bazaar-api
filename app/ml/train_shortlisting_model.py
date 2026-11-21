@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import pandas as pd
 
+from app.ml.model_registry import SHORTLISTING
 from app.ml.training_utils import (
     SYNTHETIC_DATA_PATH,
     cross_validated_auc,
@@ -37,16 +38,11 @@ from app.ml.training_utils import (
     train_and_report,
 )
 
-FEATURE_COLUMNS = [
-    "cgpa_percentile_in_branch",
-    "skill_depth_score",
-    "internship_tier",
-    "resume_completeness",
-]
+FEATURE_COLUMNS = list(SHORTLISTING.feature_columns)
 BASELINE_FEATURE_COLUMNS = ["cgpa", "skill_depth_score", "internship_tier", "resume_completeness"]
-TARGET_COLUMN = "shortlisted"
-ORACLE_COLUMN = "p_shortlist"  # simulator's true probability - diagnostics only
-MODEL_FILENAME = "shortlisting_model.json"
+TARGET_COLUMN = SHORTLISTING.target_column
+ORACLE_COLUMN = SHORTLISTING.oracle_column  # diagnostics only
+MODEL_FILENAME = SHORTLISTING.model_filename
 
 
 def main() -> None:

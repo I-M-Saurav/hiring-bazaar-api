@@ -26,9 +26,10 @@ import xgboost as xgb
 from sklearn.metrics import accuracy_score, classification_report, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, train_test_split
 
+from app.ml.model_registry import TRAINED_MODELS_DIR
+
 RANDOM_STATE = 42
 N_FOLDS = 5
-TRAINED_MODELS_DIR = Path(__file__).parent / "trained_models"
 SYNTHETIC_DATA_PATH = "data/synthetic_candidates.csv"
 
 

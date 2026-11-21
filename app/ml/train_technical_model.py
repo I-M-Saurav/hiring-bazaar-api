@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import pandas as pd
 
+from app.ml.model_registry import TECHNICAL
 from app.ml.training_utils import (
     SYNTHETIC_DATA_PATH,
     out_of_fold_probabilities,
@@ -35,15 +36,10 @@ from app.ml.training_utils import (
     train_and_report,
 )
 
-FEATURE_COLUMNS = [
-    "cp_rating_normalized",
-    "skill_depth_score",
-    "project_recency_score",
-    "internship_tier",
-]
-TARGET_COLUMN = "technical_cleared"
-ORACLE_COLUMN = "p_technical"  # simulator's true probability - diagnostics only
-MODEL_FILENAME = "technical_model.json"
+FEATURE_COLUMNS = list(TECHNICAL.feature_columns)
+TARGET_COLUMN = TECHNICAL.target_column
+ORACLE_COLUMN = TECHNICAL.oracle_column  # diagnostics only
+MODEL_FILENAME = TECHNICAL.model_filename
 
 
 def shortlisted_rows(df: pd.DataFrame) -> pd.DataFrame:
