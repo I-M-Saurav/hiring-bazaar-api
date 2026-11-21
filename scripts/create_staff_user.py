@@ -15,7 +15,8 @@ Usage (from hiring-bazaar-api with the venv active):
 Optional: --redirect-to https://your-frontend/auth/callback for the invite link.
 
 Note: Supabase's built-in email service is rate-limited (a few emails per
-hour). For more invites, configure custom SMTP in the Supabase dashboard.
+hour). For more invites, configure custom SMTP in the Supabase dashboard, or
+use --no-email LINK_FILE to get the invite link without sending an email.
 """
 
 import argparse
@@ -45,6 +46,10 @@ def main() -> None:
     parser.add_argument("--company", help="Company name (required for --role recruiter)")
     parser.add_argument("--company-tier", type=int, choices=[1, 2, 3], help="1 FAANG, 2 product, 3 service")
     parser.add_argument("--redirect-to", help="URL the invite link returns to")
+    parser.add_argument(
+        "--no-email", metavar="LINK_FILE",
+        help="Don't send an email (e.g. when Supabase's email rate limit is hit); write the invite link to LINK_FILE",
+    )
     args = parser.parse_args()
 
     if args.role == "tpo" and not args.college:
@@ -59,6 +64,19 @@ def main() -> None:
     if existing:
         user_id = existing[0]["id"]
         print(f"Account exists ({user_id}); promoting it.")
+    elif args.no_email:
+        # Same invite, but Supabase only returns the link (no email sent, so no
+        # email rate limit). It is a one-time sign-in link: written to a file,
+        # not printed, so it does not end up in terminal logs.
+        params: dict = {"type": "invite", "email": email}
+        if args.redirect_to:
+            params["options"] = {"redirect_to": args.redirect_to}
+        response = client.auth.admin.generate_link(params)
+        user_id = response.user.id
+        link_file = Path(args.no_email).resolve()
+        link_file.write_text(response.properties.action_link + "\n", encoding="utf-8")
+        print(f"Created {email} without sending email. One-time invite link written to {link_file}")
+        print("Give it only to that person; it signs them in and lets them set a password.")
     else:
         options = {"redirect_to": args.redirect_to} if args.redirect_to else {}
         user_id = client.auth.admin.invite_user_by_email(email, options).user.id
