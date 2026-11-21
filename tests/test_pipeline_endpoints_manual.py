@@ -72,6 +72,9 @@ class PipelineRepository(InMemoryRepository):
         row.update(fields)
         return row
 
+    def update_candidate(self, candidate_id, fields):
+        self.candidates[candidate_id].update(fields)
+
 
 def readiness_row(cid: str, overall: float, shortlisting: float, technical: float, gaps: list[str]) -> dict:
     return {"candidate_id": cid, "overall_score": overall, "shortlisting_score": shortlisting,

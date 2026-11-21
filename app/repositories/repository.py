@@ -102,6 +102,9 @@ class Repository(Protocol):
     def update_application(self, application_id: str, fields: dict[str, Any]) -> dict[str, Any]:
         """Updates one application and returns the stored row."""
 
+    def update_candidate(self, candidate_id: str, fields: dict[str, Any]) -> None:
+        """Updates the candidate's profile columns."""
+
 
 _IN_CHUNK = 200  # keep PostgREST URLs short for large in_() filters
 
@@ -317,6 +320,9 @@ class SupabaseRepository:
             self._client.table("applications").update(fields).eq("id", application_id).execute()
         ))
         return dict(response.data[0])
+
+    def update_candidate(self, candidate_id: str, fields: dict[str, Any]) -> None:
+        self._run(lambda: self._client.table("candidates").update(fields).eq("id", candidate_id).execute())
 
 
 @lru_cache

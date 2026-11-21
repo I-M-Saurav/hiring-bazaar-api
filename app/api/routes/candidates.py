@@ -19,7 +19,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import AuthUser, can_access_candidate, require_roles
 from app.models.candidate import (
+    CandidateProfileUpdate,
     EmbedCandidateRequest,
+    ProfileSaveResponse,
     EmbedCandidateResponse,
     MatchedJD,
     MatchedJDsResponse,
@@ -31,6 +33,11 @@ from app.repositories.repository import Repository, get_repository
 from app.services.candidate_profile import build_profile_text, load_readiness_features, skill_names
 from app.services.constraint_filter import constraints_from_jd, ineligibility_reasons
 from app.services.embedding_service import EmbeddingService, get_embedding_service
+from app.services.feature_engineering import (
+    compute_cgpa_percentile_in_branch,
+    compute_resume_completeness,
+    compute_skill_depth_score,
+)
 from app.services.profile_text_builder import build_jd_text
 from app.services.readiness_service import get_readiness_service
 from app.services.reranking_service import get_reranking_service
@@ -120,20 +127,99 @@ async def get_readiness(
             raise _not_found(cid)
         if not can_access_candidate(user, candidate):
             raise _forbidden()
-        try:
-            service = get_readiness_service()
-        except (FileNotFoundError, ValueError) as exc:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        return _compute_and_store_readiness(repository, candidate)
 
-        features, target_roles = load_readiness_features(repository, candidate)
-        result = service.assess(features)
-        computed_at = datetime.now(timezone.utc).isoformat()
-        repository.upsert_readiness(_readiness_row(cid, result, computed_at))
-        return ReadinessResponse(
-            candidate_id=cid,
-            computed_at=computed_at,
-            target_roles=TargetRolesInfo(source=target_roles.source, count=target_roles.count),
-            readiness=result,
+    return await run_in_threadpool(work)
+
+
+def _compute_and_store_readiness(repository: Repository, candidate: dict) -> ReadinessResponse:
+    """Runs the three models + SHAP for a stored candidate and upserts readiness_scores."""
+    try:
+        service = get_readiness_service()
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    features, target_roles = load_readiness_features(repository, candidate)
+    result = service.assess(features)
+    computed_at = datetime.now(timezone.utc).isoformat()
+    repository.upsert_readiness(_readiness_row(candidate["id"], result, computed_at))
+    return ReadinessResponse(
+        candidate_id=candidate["id"],
+        computed_at=computed_at,
+        target_roles=TargetRolesInfo(source=target_roles.source, count=target_roles.count),
+        readiness=result,
+    )
+
+
+@router.put(
+    "/candidate/profile",
+    response_model=ProfileSaveResponse,
+    summary="Save the signed-in candidate's profile, re-embed it and recompute readiness",
+)
+async def save_profile(
+    profile: CandidateProfileUpdate,
+    repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("candidate")),
+) -> ProfileSaveResponse:
+    """
+    The write half of resume onboarding (blueprint Section 3.1, step 2): the
+    candidate reviews what /api/parse-resume extracted, corrects it, and
+    saves. Derived columns (skill_depth_score, resume_completeness,
+    cgpa_percentile_in_branch) are computed here, the profile is re-embedded
+    so matching sees the new version, and readiness is recomputed.
+    """
+
+    def work() -> ProfileSaveResponse:
+        existing = repository.get_candidate(user.id)
+        if existing is None:
+            raise _not_found(user.id)
+
+        skills = list(dict.fromkeys(s.strip() for s in profile.skills if s.strip()))  # de-duplicate, keep order
+        projects = [p.model_dump() for p in profile.projects]
+        internships = [i.model_dump() for i in profile.internships]
+        completeness = compute_resume_completeness({
+            "name": profile.name, "email": existing.get("email"), "cgpa": profile.cgpa,
+            "skills": skills, "projects": projects, "internships": internships,
+        })
+        percentile = None
+        if profile.cgpa is not None and profile.branch:
+            peers = repository.get_branch_cgpas(profile.branch, existing.get("college_id"))
+            # The candidate's own previous CGPA is in the peer list if they were
+            # already saved in this branch; replace it with the new value.
+            if existing.get("branch") == profile.branch and existing.get("cgpa") in peers:
+                peers.remove(existing["cgpa"])
+            percentile = compute_cgpa_percentile_in_branch(profile.cgpa, peers + [profile.cgpa])
+
+        fields = {
+            "name": profile.name.strip(),
+            "branch": profile.branch,
+            "batch_year": profile.batch_year,
+            "cgpa": profile.cgpa,
+            "backlogs": profile.backlogs,
+            "cp_rating": profile.cp_rating,
+            "cp_platform": profile.cp_platform,
+            "skills": skills,
+            "projects": projects,
+            "internships": internships,
+            "skill_depth_score": compute_skill_depth_score(skills),
+            "resume_completeness": completeness,
+            "cgpa_percentile_in_branch": percentile,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        repository.update_candidate(user.id, fields)
+        candidate = {**existing, **fields, "id": user.id}
+
+        profile_text = build_profile_text(candidate)
+        if profile_text:
+            repository.replace_candidate_embedding(user.id, get_embedding_service().embed_text(profile_text), profile_text)
+
+        return ProfileSaveResponse(
+            candidate_id=user.id,
+            skill_depth_score=fields["skill_depth_score"],
+            resume_completeness=completeness,
+            cgpa_percentile_in_branch=percentile,
+            embedded=bool(profile_text),
+            readiness=_compute_and_store_readiness(repository, candidate),
         )
 
     return await run_in_threadpool(work)
