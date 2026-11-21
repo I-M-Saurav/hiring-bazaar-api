@@ -19,6 +19,7 @@ Run from hiring-bazaar-api with the venv active:
 """
 
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -28,11 +29,12 @@ from fastapi.testclient import TestClient
 from app.core.auth import AuthUser, get_current_user
 from app.core.supabase_client import get_supabase_client
 from app.main import app
+from app.repositories.repository import SupabaseRepository
 
 
-def act_as(user_id: str, role: str) -> None:
+def act_as(user_id: str, role: str, college_id: str | None = None) -> None:
     app.dependency_overrides[get_current_user] = lambda: AuthUser(
-        id=user_id, email=None, role=role, college_id=None, company_id=None
+        id=user_id, email=None, role=role, college_id=college_id, company_id=None
     )
 
 
@@ -90,10 +92,41 @@ if __name__ == "__main__":
         r = client.get(f"/api/readiness/{cid}")
         check(r.status_code == 200, f"200 OK (got {r.status_code}: {r.text[:200]})")
         print(f"        target roles: {r.json()['target_roles']}")
+
+        print("\nGET /api/candidate/matched-jds")
+        act_as(candidates["Rahul Verma"], "candidate")
+        r = client.get("/api/candidate/matched-jds")
+        check(r.status_code == 200 and any(j["jd_id"] == jd_id for j in r.json()["jds"]),
+              f"candidate feed includes the test JD (got {r.status_code})")
+
+        print("\nPOST /api/jd/{id}/shortlist + PATCH /api/application/{id}/stage")
+        act_as(recruiter_id, "recruiter")
+        ranked = [{"candidate_id": c["candidate_id"], "match_score": c["match_score"]} for c in body["candidates"]]
+        r = client.post(f"/api/jd/{jd_id}/shortlist", json={"candidates": ranked})
+        check(r.status_code == 201 and len(r.json()["created"]) == len(ranked),
+              f"{len(ranked)} applications created (got {r.status_code}: {r.text[:200]})")
+        application_id = r.json()["created"][0]
+        r = client.patch(f"/api/application/{application_id}/stage",
+                         json={"stage": "interview_scheduled", "feedback": {"slot": "test"}})
+        check(r.status_code == 200 and len(r.json()["interview_feedback"]) == 1,
+              f"stage updated with feedback (got {r.status_code}: {r.text[:200]})")
+
+        print("\nTPO endpoints (live queries)")
+        act_as(recruiter_id, "tpo", college_id=str(uuid.uuid4()))  # a college with no candidates
+        r = client.get("/api/tpo/batch-analytics")
+        check(r.status_code == 200 and r.json()["total_candidates"] == 0,
+              f"batch analytics query runs (got {r.status_code}: {r.text[:200]})")
+        r = client.get("/api/tpo/pipeline")
+        check(r.status_code == 200 and r.json()["entries"] == [], f"pipeline query runs (got {r.status_code})")
+        repo = SupabaseRepository()
+        check(len(repo.list_readiness(list(candidates.values()))) == len(candidates), "list_readiness reads rows")
+        check(recruiter_id in repo.company_names_for_recruiters([recruiter_id]), "company lookup query runs")
+        check(len(repo.get_jds([jd_id])) == 1, "get_jds reads the test JD")
     finally:
         if jd_id:
+            db.table("applications").delete().eq("jd_id", jd_id).execute()
             db.table("job_descriptions").delete().eq("id", jd_id).execute()
-            print(f"\nDeleted test JD {jd_id}")
+            print(f"\nDeleted test JD {jd_id} and its applications")
 
     print("\nGET /api/readiness/{id}  (final rows, no test JD)")
     for name, cid in candidates.items():
@@ -106,6 +139,7 @@ if __name__ == "__main__":
               f"technical {stages['technical']:4.0f}% offer {stages['offer']:4.0f}% | {r.json()['target_roles']['source']}")
     stored = db.table("readiness_scores").select("candidate_id, overall_score, top_gaps").execute().data
     check(len(stored) == len(candidates), f"readiness_scores has one row per candidate ({len(stored)})")
-    check(not db.table("job_descriptions").select("id").like("title", "[TEST]%").execute().data,
-          "no [TEST] JDs left behind")
+    check(not db.table("job_descriptions").select("id").like("title", "[TEST]%").execute().data
+          and not db.table("applications").select("id").execute().data,
+          "no [TEST] JDs or applications left behind")
     print("\nAll live checks passed.")

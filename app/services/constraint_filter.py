@@ -21,25 +21,45 @@ class MatchConstraints:
     max_backlogs: int = 0
 
 
-def is_eligible(profile: dict, constraints: MatchConstraints) -> bool:
+def ineligibility_reasons(profile: dict, constraints: MatchConstraints) -> list[str]:
     """
-    One candidate against the hard rules. A missing CGPA cannot be verified
-    against a cutoff, so it fails any positive min_cgpa. Branch names are
-    compared via normalize_branch ("Computer Science" == "CSE").
+    Every hard rule the candidate fails, in words (empty = eligible). A
+    missing CGPA cannot be verified against a cutoff, so it fails any
+    positive min_cgpa. Branch names are compared via normalize_branch
+    ("Computer Science" == "CSE").
     """
+    reasons: list[str] = []
     cgpa = profile.get("cgpa")
-    if constraints.min_cgpa > 0 and (cgpa is None or cgpa < constraints.min_cgpa):
-        return False
+    if constraints.min_cgpa > 0:
+        if cgpa is None:
+            reasons.append(f"CGPA not on profile; the cutoff is {constraints.min_cgpa:g}")
+        elif cgpa < constraints.min_cgpa:
+            reasons.append(f"CGPA {cgpa:g} is below the {constraints.min_cgpa:g} cutoff")
 
     if constraints.allowed_branches:
         allowed = {normalize_branch(b) for b in constraints.allowed_branches}
         if normalize_branch(profile.get("branch")) not in allowed:
-            return False
+            reasons.append(f"open only to {', '.join(constraints.allowed_branches)}")
 
-    if (profile.get("backlogs") or 0) > constraints.max_backlogs:
-        return False
+    backlogs = profile.get("backlogs") or 0
+    if backlogs > constraints.max_backlogs:
+        reasons.append(f"{backlogs} backlog(s); at most {constraints.max_backlogs} allowed")
 
-    return True
+    return reasons
+
+
+def is_eligible(profile: dict, constraints: MatchConstraints) -> bool:
+    """One candidate against the hard rules (see ineligibility_reasons)."""
+    return not ineligibility_reasons(profile, constraints)
+
+
+def constraints_from_jd(jd: dict) -> MatchConstraints:
+    """The hard rules stored on a job_descriptions row."""
+    return MatchConstraints(
+        min_cgpa=float(jd.get("min_cgpa") or 0.0),
+        allowed_branches=list(jd.get("allowed_branches") or []) or None,
+        max_backlogs=int(jd.get("max_backlogs") or 0),
+    )
 
 
 def apply_constraints(

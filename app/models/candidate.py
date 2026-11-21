@@ -26,6 +26,26 @@ class TargetRolesInfo(BaseModel):
     count: int
 
 
+class MatchedJD(BaseModel):
+    jd_id: str
+    title: str
+    location: str | None
+    package_lpa: float | None
+    match_score: float = Field(description="Cross-encoder relevance of the candidate to the JD, 0-100 (sigmoid)")
+    skill_coverage: float = Field(description="Share of the JD's required skills the candidate lists (0-1)")
+    matched_skills: list[str]
+    missing_skills: list[str]
+    eligible: bool
+    ineligible_reasons: list[str] = Field(description="Hard rules the candidate fails, in words")
+    application_stage: str | None = Field(description="Current stage if the candidate already has an application")
+
+
+class MatchedJDsResponse(BaseModel):
+    candidate_id: str
+    total: int
+    jds: list[MatchedJD]
+
+
 class ReadinessResponse(BaseModel):
     candidate_id: str
     computed_at: str

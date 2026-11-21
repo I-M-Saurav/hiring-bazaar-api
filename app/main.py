@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import candidates, jobs, resume
+from app.api.routes import candidates, jobs, pipeline, resume, tpo
 from app.core.config import get_settings
 from app.repositories.repository import RepositoryUnavailableError
 
@@ -25,6 +25,8 @@ app.add_middleware(
 app.include_router(resume.router)
 app.include_router(candidates.router)
 app.include_router(jobs.router)
+app.include_router(pipeline.router)
+app.include_router(tpo.router)
 
 
 @app.exception_handler(RepositoryUnavailableError)

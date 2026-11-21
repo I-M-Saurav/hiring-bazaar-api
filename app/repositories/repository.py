@@ -76,6 +76,39 @@ class Repository(Protocol):
     def upsert_readiness(self, row: dict[str, Any]) -> None:
         """Writes one readiness_scores row (primary key candidate_id)."""
 
+    def list_college_candidates(self, college_id: str) -> list[dict[str, Any]]:
+        """id, name, branch, cgpa, updated_at for every candidate of a college."""
+
+    def list_readiness(self, candidate_ids: list[str]) -> list[dict[str, Any]]:
+        """readiness_scores rows for the given candidates."""
+
+    def get_jds(self, jd_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """jd_id -> id, title, college_id, recruiter_id, status."""
+
+    def company_names_for_recruiters(self, recruiter_ids: list[str]) -> dict[str, str | None]:
+        """recruiter user id -> company name (None when unknown)."""
+
+    def list_applications(
+        self, candidate_ids: list[str] | None = None, jd_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """applications rows, filtered by candidates and/or one JD."""
+
+    def get_application(self, application_id: str) -> dict[str, Any] | None:
+        """One applications row."""
+
+    def insert_applications(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Inserts applications rows and returns them."""
+
+    def update_application(self, application_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Updates one application and returns the stored row."""
+
+
+_IN_CHUNK = 200  # keep PostgREST URLs short for large in_() filters
+
+
+def _chunks(items: list[str]) -> list[list[str]]:
+    return [items[i:i + _IN_CHUNK] for i in range(0, len(items), _IN_CHUNK)]
+
 
 class SupabaseRepository:
     def __init__(self) -> None:
@@ -169,7 +202,8 @@ class SupabaseRepository:
         def query():
             q = (
                 self._client.table("job_descriptions")
-                .select("id, title, required_skills, allowed_branches")
+                .select("id, title, description, required_skills, min_cgpa, allowed_branches, max_backlogs, "
+                        "package_lpa, location, college_id, recruiter_id, status")
                 .eq("status", "active")
             )
             if college_id:
@@ -210,6 +244,79 @@ class SupabaseRepository:
 
     def upsert_readiness(self, row: dict[str, Any]) -> None:
         self._run(lambda: self._client.table("readiness_scores").upsert(row, on_conflict="candidate_id").execute())
+
+    def list_college_candidates(self, college_id: str) -> list[dict[str, Any]]:
+        response = self._run(lambda: (
+            self._client.table("candidates")
+            .select("id, name, branch, cgpa, updated_at, users!inner(college_id)")
+            .eq("users.college_id", college_id)
+            .execute()
+        ))
+        return [{k: v for k, v in row.items() if k != "users"} for row in response.data]
+
+    def list_readiness(self, candidate_ids: list[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for chunk in _chunks(candidate_ids):
+            rows += self._run(lambda: (
+                self._client.table("readiness_scores").select("*").in_("candidate_id", chunk).execute()
+            )).data
+        return rows
+
+    def get_jds(self, jd_ids: list[str]) -> dict[str, dict[str, Any]]:
+        rows: dict[str, dict[str, Any]] = {}
+        for chunk in _chunks(jd_ids):
+            for row in self._run(lambda: (
+                self._client.table("job_descriptions")
+                .select("id, title, college_id, recruiter_id, status")
+                .in_("id", chunk)
+                .execute()
+            )).data:
+                rows[row["id"]] = row
+        return rows
+
+    def company_names_for_recruiters(self, recruiter_ids: list[str]) -> dict[str, str | None]:
+        names: dict[str, str | None] = {}
+        for chunk in _chunks([r for r in recruiter_ids if r]):
+            for row in self._run(lambda: (
+                self._client.table("users").select("id, companies(name)").in_("id", chunk).execute()
+            )).data:
+                names[row["id"]] = (row.get("companies") or {}).get("name")
+        return names
+
+    def list_applications(
+        self, candidate_ids: list[str] | None = None, jd_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        def query(chunk: list[str] | None):
+            q = self._client.table("applications").select("*")
+            if chunk is not None:
+                q = q.in_("candidate_id", chunk)
+            if jd_id:
+                q = q.eq("jd_id", jd_id)
+            return q.execute()
+
+        if candidate_ids is None:
+            return list(self._run(lambda: query(None)).data)
+        rows: list[dict[str, Any]] = []
+        for chunk in _chunks(candidate_ids):
+            rows += self._run(lambda: query(chunk)).data
+        return rows
+
+    def get_application(self, application_id: str) -> dict[str, Any] | None:
+        response = self._run(lambda: (
+            self._client.table("applications").select("*").eq("id", application_id).limit(1).execute()
+        ))
+        return dict(response.data[0]) if response.data else None
+
+    def insert_applications(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+        return list(self._run(lambda: self._client.table("applications").insert(rows).execute()).data)
+
+    def update_application(self, application_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        response = self._run(lambda: (
+            self._client.table("applications").update(fields).eq("id", application_id).execute()
+        ))
+        return dict(response.data[0])
 
 
 @lru_cache

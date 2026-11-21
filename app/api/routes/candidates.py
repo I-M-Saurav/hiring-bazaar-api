@@ -10,24 +10,30 @@ Model inference and Supabase calls are synchronous, so each handler runs its
 work in a thread pool instead of blocking the event loop.
 """
 
+import math
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import AuthUser, can_access_candidate, require_roles
 from app.models.candidate import (
     EmbedCandidateRequest,
     EmbedCandidateResponse,
+    MatchedJD,
+    MatchedJDsResponse,
     ReadinessResponse,
     TargetRolesInfo,
 )
 from app.models.readiness import ReadinessResult
 from app.repositories.repository import Repository, get_repository
-from app.services.candidate_profile import build_profile_text, load_readiness_features
+from app.services.candidate_profile import build_profile_text, load_readiness_features, skill_names
+from app.services.constraint_filter import constraints_from_jd, ineligibility_reasons
 from app.services.embedding_service import EmbeddingService, get_embedding_service
+from app.services.profile_text_builder import build_jd_text
 from app.services.readiness_service import get_readiness_service
+from app.services.reranking_service import get_reranking_service
 
 router = APIRouter(prefix="/api", tags=["candidates"])
 
@@ -129,5 +135,75 @@ async def get_readiness(
             target_roles=TargetRolesInfo(source=target_roles.source, count=target_roles.count),
             readiness=result,
         )
+
+    return await run_in_threadpool(work)
+
+
+@router.get(
+    "/candidate/matched-jds",
+    response_model=MatchedJDsResponse,
+    summary="Active JDs for the signed-in candidate, with personal match scores and eligibility",
+)
+async def matched_jds(
+    location: str | None = Query(default=None, description="Substring match on the JD location"),
+    min_package_lpa: float | None = Query(default=None, ge=0),
+    eligible_only: bool = Query(default=False),
+    repository: Repository = Depends(get_repository),
+    user: AuthUser = Depends(require_roles("candidate")),
+) -> MatchedJDsResponse:
+    """
+    The JD feed (blueprint Sections 3.1 and 8). Visible JDs are the active
+    ones posted to the candidate's college or to no college in particular.
+    Each is scored with the cross-encoder on (JD text, candidate profile
+    text), the same pair order /api/match ranks with, so a candidate's view
+    and the recruiter's view agree.
+    """
+
+    def work() -> MatchedJDsResponse:
+        candidate = repository.get_candidate(user.id)
+        if candidate is None:
+            raise _not_found(user.id)
+
+        jds = [
+            jd for jd in repository.list_active_jds(None)
+            if jd.get("college_id") in (None, candidate.get("college_id"))
+        ]
+        if location:
+            jds = [jd for jd in jds if location.lower() in (jd.get("location") or "").lower()]
+        if min_package_lpa is not None:
+            jds = [jd for jd in jds if (jd.get("package_lpa") or 0) >= min_package_lpa]
+
+        reasons = {jd["id"]: ineligibility_reasons(candidate, constraints_from_jd(jd)) for jd in jds}
+        if eligible_only:
+            jds = [jd for jd in jds if not reasons[jd["id"]]]
+
+        profile_text = build_profile_text(candidate) or "No profile information."
+        required = {jd["id"]: skill_names(jd.get("required_skills")) for jd in jds}
+        logits = get_reranking_service().score_pairs([
+            (build_jd_text(jd["title"], jd.get("description") or "", required[jd["id"]]), profile_text)
+            for jd in jds
+        ])
+        stages = {a["jd_id"]: a["stage"] for a in repository.list_applications(candidate_ids=[user.id])}
+        have = {s.lower() for s in skill_names(candidate.get("skills"))}
+
+        feed: list[MatchedJD] = []
+        for jd, logit in zip(jds, logits):
+            needed = required[jd["id"]]
+            matched = [s for s in needed if s.lower() in have]
+            feed.append(MatchedJD(
+                jd_id=jd["id"],
+                title=jd["title"],
+                location=jd.get("location"),
+                package_lpa=jd.get("package_lpa"),
+                match_score=round(100 / (1 + math.exp(-logit)), 2),
+                skill_coverage=round(len(matched) / len(needed), 4) if needed else 0.0,
+                matched_skills=matched,
+                missing_skills=[s for s in needed if s.lower() not in have],
+                eligible=not reasons[jd["id"]],
+                ineligible_reasons=reasons[jd["id"]],
+                application_stage=stages.get(jd["id"]),
+            ))
+        feed.sort(key=lambda item: item.match_score, reverse=True)
+        return MatchedJDsResponse(candidate_id=user.id, total=len(feed), jds=feed)
 
     return await run_in_threadpool(work)

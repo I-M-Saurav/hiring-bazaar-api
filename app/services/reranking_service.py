@@ -65,6 +65,13 @@ class RerankingService:
         return [(cid, float(score)) for cid, score in scored]
 
 
+    def score_pairs(self, pairs: list[tuple[str, str]]) -> list[float]:
+        """Raw cross-encoder logits for (query, document) pairs, in input order."""
+        if not pairs:
+            return []
+        return [float(s) for s in self._get_model().predict(pairs)]
+
+
 @lru_cache
 def get_reranking_service() -> RerankingService:
     return RerankingService()
