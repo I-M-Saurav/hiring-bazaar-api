@@ -1,0 +1,17 @@
+# Keep the build context small and free of secrets
+.git
+.gitignore
+.env
+.env.*
+venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+data/
+app/ml/trained_models/
+tests/sample_resumes/
+PROJECT_BLUEPRINT.md
+supabase/
+scripts/
+*.md
+!README.md
