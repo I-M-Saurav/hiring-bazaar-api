@@ -45,6 +45,19 @@ DEFAULT_SKILL_WEIGHT = 0.3  # unrecognized skills get a moderate default
 INTERNSHIP_TIER_MAX = 3
 
 
+@dataclass(frozen=True)
+class TargetJD:
+    """
+    A job description a candidate's readiness is measured against. Readiness
+    is stored once per candidate (readiness_scores), so the JD-dependent
+    shortlisting features (jd_skill_coverage_ratio, branch_match) are
+    computed over the set of JDs the candidate is targeting - in practice
+    the college's active JDs.
+    """
+    required_skills: tuple[str, ...]
+    allowed_branches: tuple[str, ...] = ()  # empty = open to every branch
+
+
 @dataclass
 class CandidateFeatures:
     cgpa_percentile_in_branch: float
@@ -55,6 +68,9 @@ class CandidateFeatures:
     resume_completeness: float
     jd_skill_coverage_ratio: float
     active_applications_count: float
+    # Section 5.5 Sub-Model 1 feature (not one of the eight in Section 5.4):
+    # share of target JDs whose branch filter admits this candidate.
+    branch_match: float = 1.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +86,7 @@ class CandidateFeatures:
             self.resume_completeness,
             self.jd_skill_coverage_ratio,
             self.active_applications_count,
+            self.branch_match,
         ]
 
 
@@ -178,6 +195,42 @@ def compute_jd_skill_coverage_ratio(candidate_skills: list[str], jd_skills: list
     return round(len(overlap) / len(jd_set), 4)
 
 
+def compute_target_jd_coverage(candidate_skills: list[str], target_jds: list[TargetJD]) -> float:
+    """
+    jd_skill_coverage_ratio over a SET of JDs: the mean of the per-JD
+    coverage ratio across target JDs that list required skills. Used for
+    per-candidate readiness; per-JD matching uses
+    compute_jd_skill_coverage_ratio directly. Returns 0.0 when no target JD
+    lists skills.
+    """
+    ratios = [
+        compute_jd_skill_coverage_ratio(candidate_skills, list(jd.required_skills))
+        for jd in target_jds if jd.required_skills
+    ]
+    return round(sum(ratios) / len(ratios), 4) if ratios else 0.0
+
+
+def compute_branch_match(branch: str | None, target_jds: list[TargetJD]) -> float:
+    """
+    Share of target JDs whose branch filter admits this candidate (Section
+    5.5, Sub-Model 1). A JD with no branch filter admits everyone. With no
+    target JDs there is no restriction to measure, so it returns 1.0.
+
+    This is a readiness signal ("how many companies can even shortlist
+    you"), not a matching-ranking input: hard branch filters for a specific
+    JD are still applied only by constraint_filter, after ML ranking.
+    """
+    if not target_jds:
+        return 1.0
+    candidate_branch = (branch or "").strip().lower()
+    open_to_candidate = sum(
+        1 for jd in target_jds
+        if not jd.allowed_branches
+        or candidate_branch in {b.strip().lower() for b in jd.allowed_branches}
+    )
+    return round(open_to_candidate / len(target_jds), 4)
+
+
 def compute_active_applications_normalized(count: int, max_expected: int = 10) -> float:
     """
     More active applications = more shots at eventual placement (Section
@@ -211,8 +264,23 @@ def build_candidate_features(
     jd_skills: list[str],
     active_applications_count: int,
     current_year: int = 2026,
+    branch: str | None = None,
+    target_jds: list[TargetJD] | None = None,
 ) -> CandidateFeatures:
-    """Orchestrates all 8 feature computations into one CandidateFeatures object."""
+    """
+    Orchestrates all feature computations into one CandidateFeatures object.
+
+    Per-JD use (matching): pass jd_skills; branch_match stays 1.0.
+    Readiness use: pass branch and target_jds (the college's active JDs);
+    jd_skill_coverage_ratio and branch_match are then computed over that set
+    and jd_skills is ignored.
+    """
+    if target_jds is not None:
+        coverage = compute_target_jd_coverage(skills, target_jds)
+        branch_match = compute_branch_match(branch, target_jds)
+    else:
+        coverage = compute_jd_skill_coverage_ratio(skills, jd_skills)
+        branch_match = 1.0
     return CandidateFeatures(
         cgpa_percentile_in_branch=compute_cgpa_percentile_in_branch(cgpa, branch_cgpas),
         skill_depth_score=compute_skill_depth_score(skills),
@@ -220,6 +288,7 @@ def build_candidate_features(
         project_recency_score=compute_project_recency_score(projects, current_year),
         internship_tier=compute_internship_tier(internships),
         resume_completeness=compute_resume_completeness(parsed_profile),
-        jd_skill_coverage_ratio=compute_jd_skill_coverage_ratio(skills, jd_skills),
+        jd_skill_coverage_ratio=coverage,
         active_applications_count=compute_active_applications_normalized(active_applications_count),
+        branch_match=branch_match,
     )

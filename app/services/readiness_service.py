@@ -18,14 +18,24 @@ How the explanation works
    points still add up exactly to the stage's probability. Because the
    logistic link is monotonic, every feature keeps its sign.
 
-3. Overall readiness = P(shortlist) x P(technical | shortlisted)
-   x P(offer | technical cleared). Gaps are ranked by their effect on this
-   overall number. Because log(overall) = sum of log(stage probability),
-   each stage's change in log-probability is split across its features by
-   the same SHAP shares, summed per feature across stages (skill depth,
-   internship tier and resume completeness act in several), and the total
-   change in overall readiness (in points, vs the reference candidate) is
-   split by those log shares. The result is exactly additive.
+3. Overall placement score = geometric mean of the three stage
+   probabilities = cube root of the end-to-end probability
+   P(shortlist) x P(technical | shortlisted) x P(offer | technical cleared).
+   - It ranks candidates exactly like the end-to-end probability (a
+     monotonic transform of it), so no hand-picked weights are involved.
+   - It reads as "the pass rate you would need at every stage to have this
+     overall chance", on the same 0-100 scale as the stage scores. The
+     blueprint's Section 5.6 example (88/41/58 -> 62) and the TPO buckets
+     (>70 ready, 40-70 needs prep, <40 behind) assume this scale; the raw
+     product (21 in that example) does not fit them.
+   - The raw end-to-end probability is reported too.
+   Gaps are ranked by their effect on this overall score. Because
+   log(score) = mean of log(stage probability), each stage's change in
+   log-probability is split across its features by the same SHAP shares,
+   summed per feature across stages (internship tier and resume
+   completeness act in several), and the total change in the score (in
+   points, vs the reference candidate) is split by those log shares. The
+   result is exactly additive.
    A first-order product rule (stage points x other stages' probabilities)
    was tried first and rejected: for a weak candidate every effect shrinks
    towards zero, so actionable gaps fell below the reporting threshold.
@@ -69,12 +79,14 @@ FEATURE_LABELS: dict[str, str] = {
     "project_recency_score": "Project recency",
     "internship_tier": "Internship experience",
     "resume_completeness": "Resume completeness",
+    "jd_skill_coverage_ratio": "Skill match with target roles",
+    "branch_match": "Branch eligibility",
     "active_applications_normalized": "Active applications",
     "technical_score": "Technical-round readiness",
 }
 
 # Features a student cannot change meaningfully within a placement season.
-NOT_ACTIONABLE = {"cgpa_percentile_in_branch"}
+NOT_ACTIONABLE = {"cgpa_percentile_in_branch", "branch_match"}
 
 INTERNSHIP_TIER_NAMES = {0: "no internship", 1: "service company", 2: "product company", 3: "top-tier / FAANG"}
 
@@ -97,6 +109,10 @@ def _display_value(feature: str, value: float) -> str:
         return INTERNSHIP_TIER_NAMES.get(int(value), str(value))
     if feature == "resume_completeness":
         return f"{round(value * 6)} of 6 sections"
+    if feature == "jd_skill_coverage_ratio":
+        return f"{value * 100:.0f}% of target roles' required skills on average"
+    if feature == "branch_match":
+        return f"eligible for {value * 100:.0f}% of target roles"
     if feature == "active_applications_normalized":
         return f"{round(value * MAX_ACTIVE_APPLICATIONS)} active applications"
     if feature == "technical_score":
@@ -131,6 +147,16 @@ def _recommendation(feature: str, value: float) -> str:
             "Complete your resume: make sure name, email, CGPA, skills, projects and internships "
             "each have a clear section the parser can find."
         )
+    if feature == "jd_skill_coverage_ratio":
+        return (
+            "Close the keyword gap with your target roles: learn and list the skills their JDs ask for "
+            "most often, backed by a project that uses them. Resume screens match these keywords."
+        )
+    if feature == "branch_match":
+        return (
+            "Many target roles filter out your branch. Prioritise the roles open to it, and show "
+            "cross-branch skills (software, analytics) for the ones that are."
+        )
     if feature == "active_applications_normalized":
         return "Apply to more relevant roles; more active applications mean more chances to convert."
     if feature == "technical_score":
@@ -158,7 +184,7 @@ def _headline_recommendation(stages: list[StageExplanation], gaps: list[Readines
     """
     The single "Top recommendation" of blueprint Section 5.6: name the
     bottleneck stage (lowest probability relative to the reference
-    candidate) and the top actionable fixes.
+    candidate) and what to fix first inside that stage.
     """
     relative = {s.key: s.probability / max(s.reference_probability, 1e-6) for s in stages}
     by_key = {s.key: s for s in stages}
@@ -171,23 +197,29 @@ def _headline_recommendation(stages: list[StageExplanation], gaps: list[Readines
             "contest activity) through placement season."
         )
 
-    parts: list[str] = []
-    if strongest.key != bottleneck.key and relative[strongest.key] > 1:
-        parts.append(
-            f"Your {STAGE_NOUNS[strongest.key]} chances are good ({strongest.probability:.0f}%). But"
+    # Priorities: the actionable features pulling the bottleneck stage down
+    # the most, by that stage's own points; else the overall top gaps.
+    stage_drags = [
+        c for c in sorted(bottleneck.contributions, key=lambda c: c.points)
+        if c.points <= -MIN_REPORTED_POINTS and c.feature not in NOT_ACTIONABLE
+    ]
+    priorities = [c.label.lower() for c in stage_drags[:2]] or [g.label.lower() for g in gaps[:2]]
+    priority_text = f" Priority: {' and '.join(priorities)}." if priorities else ""
+
+    if relative[bottleneck.key] >= 1:
+        return (
+            f"You are ahead of a typical candidate at every stage. Your weakest stage is "
+            f"{STAGE_NOUNS[bottleneck.key]} ({bottleneck.probability:.0f}%).{priority_text}"
         )
+
+    if strongest.key != bottleneck.key and relative[strongest.key] > 1:
+        opening = f"Your {STAGE_NOUNS[strongest.key]} chances are good ({strongest.probability:.0f}%). But"
     else:
-        parts.append("Overall,")
-    parts.append(
-        f"{STAGE_NOUNS[bottleneck.key]} will be your bottleneck ({bottleneck.probability:.0f}% vs "
-        f"{bottleneck.reference_probability:.0f}% for a typical candidate)."
+        opening = "Overall,"
+    sentence = (
+        f"{opening} {STAGE_NOUNS[bottleneck.key]} will be your bottleneck ({bottleneck.probability:.0f}% vs "
+        f"{bottleneck.reference_probability:.0f}% for a typical candidate).{priority_text}"
     )
-    if gaps:
-        # Prefer gaps that act on the bottleneck stage itself
-        in_bottleneck = [g for g in gaps if bottleneck.name in g.stages]
-        priorities = [g.label.lower() for g in (in_bottleneck or gaps)[:2]]
-        parts.append(f"Priority: {' and '.join(priorities)}.")
-    sentence = " ".join(parts)
     return sentence[0].upper() + sentence[1:]
 
 
@@ -200,6 +232,8 @@ def _model_inputs(features: CandidateFeatures) -> dict[str, float]:
         "project_recency_score": features.project_recency_score,
         "internship_tier": float(features.internship_tier),
         "resume_completeness": features.resume_completeness,
+        "jd_skill_coverage_ratio": features.jd_skill_coverage_ratio,
+        "branch_match": features.branch_match,
         # CandidateFeatures stores the already-normalised count under this name
         "active_applications_normalized": features.active_applications_count,
     }
@@ -275,14 +309,18 @@ class ReadinessService:
         inputs["technical_score"] = stage_outputs[TECHNICAL.key][0]
         stage_outputs[OFFER.key] = self._models[OFFER.key].explain(inputs)
 
-        overall = float(np.prod([out[0] for out in stage_outputs.values()]))
-        overall_reference = float(np.prod([out[1] for out in stage_outputs.values()]))
+        end_to_end = float(np.prod([out[0] for out in stage_outputs.values()]))
+        end_to_end_reference = float(np.prod([out[1] for out in stage_outputs.values()]))
+        n_stages = len(stage_outputs)
+        overall = end_to_end ** (1 / n_stages)  # geometric mean of stage probabilities
+        overall_reference = end_to_end_reference ** (1 / n_stages)
 
-        # Per-feature share of log(overall) - log(overall_reference), summed over stages
+        # Per-feature share of log(overall) - log(overall_reference): each stage's
+        # log contributions summed over stages, divided by the number of stages.
         log_share: dict[str, float] = {}
         for _, _, _, log_contributions in stage_outputs.values():
             for feature, value in log_contributions.items():
-                log_share[feature] = log_share.get(feature, 0.0) + value
+                log_share[feature] = log_share.get(feature, 0.0) + value / n_stages
         total_log = math.log(overall) - math.log(overall_reference)
         overall_scale = (overall - overall_reference) / total_log if abs(total_log) > 1e-9 else overall
         overall_effect = {f: v * overall_scale for f, v in log_share.items()}
@@ -341,6 +379,7 @@ class ReadinessService:
             recommendation=_headline_recommendation(stages, gaps),
             overall_readiness=round(overall * 100, 2),
             reference_overall_readiness=round(overall_reference * 100, 2),
+            end_to_end_probability=round(end_to_end * 100, 2),
             stages=stages,
             feature_impacts=[FeatureImpact(**impact(f)) for f in ranked],
             top_gaps=gaps,

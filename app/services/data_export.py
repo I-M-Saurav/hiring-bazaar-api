@@ -24,7 +24,7 @@ FIELDNAMES = [
     # engineered features
     "cgpa_percentile_in_branch", "skill_depth_score", "cp_rating_normalized",
     "project_recency_score", "internship_tier", "resume_completeness",
-    "active_applications_normalized",
+    "active_applications_normalized", "jd_skill_coverage_ratio", "branch_match",
     # diagnostics (never model features)
     "cgpa_standing", "p_shortlist", "p_technical", "p_offer",
     # labels

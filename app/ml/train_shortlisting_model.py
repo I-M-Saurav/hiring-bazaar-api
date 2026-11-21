@@ -2,15 +2,16 @@
 Trains Sub-Model 1 (Resume Shortlisting Probability) - Section 5.5.
 
 Predicts: "Will a recruiter's ATS/HR pass this resume to the next stage?"
-Features (JD-independent - shortlisting is a general resume-quality
-signal, not tied to one specific JD):
+Features (blueprint Section 5.5):
   - cgpa_percentile_in_branch  (branch-relative, Section 5.4)
-  - skill_depth_score
-  - internship_tier            (0 = none ... 3 = FAANG/top-tier)
   - resume_completeness
+  - jd_skill_coverage_ratio    (keyword-level, averaged over target JDs)
+  - branch_match               (share of target JDs open to the branch)
 
-CP rating is deliberately excluded here; it belongs to Sub-Model 2
-(technical round).
+Skill depth, CP rating and internships are deliberately excluded: an
+ATS/HR screen reads CGPA and keyword matches, not depth. They belong to
+Sub-Model 2 (technical round), which is what lets a high-CGPA, low-depth
+student score high here and low there.
 
 Also runs an ablation: raw cgpa vs cgpa_percentile_in_branch with
 everything else identical.
@@ -39,7 +40,7 @@ from app.ml.training_utils import (
 )
 
 FEATURE_COLUMNS = list(SHORTLISTING.feature_columns)
-BASELINE_FEATURE_COLUMNS = ["cgpa", "skill_depth_score", "internship_tier", "resume_completeness"]
+BASELINE_FEATURE_COLUMNS = ["cgpa"] + [c for c in FEATURE_COLUMNS if c != "cgpa_percentile_in_branch"]
 TARGET_COLUMN = SHORTLISTING.target_column
 ORACLE_COLUMN = SHORTLISTING.oracle_column  # diagnostics only
 MODEL_FILENAME = SHORTLISTING.model_filename

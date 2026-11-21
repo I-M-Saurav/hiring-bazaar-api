@@ -1,47 +1,63 @@
 """
 Synthetic training data generator (Section 10 of the blueprint).
 
-Generates candidate profiles with placement-funnel labels (shortlisted ->
-technical_cleared -> offer_made). Labels are drawn from logistic
-probability functions of the candidate's features - simulation-based
-data augmentation, used to bootstrap training data before real labelled
-outcomes exist.
+Generates candidate profiles with season-level placement-funnel labels:
+shortlisted (by at least one target company) -> technical_cleared ->
+offer_made. Labels are drawn from logistic probability functions of the
+candidate's features - simulation-based data augmentation, used to
+bootstrap training data before real labelled outcomes exist.
 
-Design rules (revised in calibration pass 4):
+Design rules (calibration pass 5):
 
-1. Each stage's label depends ONLY on the features that stage's
-   sub-model is allowed to see (Section 5.5):
-     shortlisting : cgpa standing in branch, skill depth, internship tier,
-                    resume completeness
+1. Each stage's label depends ONLY on the features that stage's sub-model
+   uses (Section 5.5 of the blueprint):
+     shortlisting : cgpa standing in branch, resume completeness,
+                    JD skill coverage, branch match
      technical    : CP rating, skill depth, project recency, internship tier
-     offer        : internship tier, active applications, technical score,
-                    resume completeness
-   Pass 3 drove the shortlisting label with CP rating, which Sub-Model 1
-   deliberately excludes, and ignored internship tier / completeness, so
-   two of its four features were pure noise. That capped achievable
-   ROC-AUC (CP excluded) at ~0.69; pass 4 raises the ceiling to ~0.79.
+     offer        : technical score, internship tier, resume completeness,
+                    active applications
+   Shortlisting deliberately does not see skill depth: an ATS/HR screen
+   reads CGPA and keyword matches, not how deep the skills are. That is
+   what produces the blueprint's "CGPA gets you shortlisted, technical
+   rounds are the bottleneck" pattern.
 
-2. CGPA is branch-dependent. Each branch has its own grading
-   distribution, and the label depends on a candidate's standing WITHIN
-   their branch (latent z-score), not on absolute CGPA. This is the
-   generative assumption behind the cgpa_percentile_in_branch feature.
+2. JD-dependent shortlisting features are measured against a simulated
+   set of target JDs (TARGET_JD_POOL, a season's worth of roles with
+   required skills and branch filters), using the same feature functions
+   as inference. Readiness is stored once per candidate, so these are
+   averages over the target set.
 
-3. Every feature is computed with the same functions the API uses at
-   inference time (app/services/feature_engineering.py), so training and
-   serving features cannot drift apart (no train/serve skew).
+3. CGPA is branch-dependent. Each branch has its own grading
+   distribution, and the label depends on standing WITHIN the branch
+   (latent z-score), not absolute CGPA.
 
-4. The true per-candidate probabilities are kept (p_shortlist, ...) for
-   diagnostics only - they give the Bayes-optimal "oracle" ROC-AUC, the
-   ceiling any model could reach on this data. They must never be used
-   as model features.
+4. Every feature is computed with the inference-time functions in
+   app/services/feature_engineering.py (no train/serve skew).
 
-Calibration targets (Section 10; "placed" is measured as shortlisted):
-  P(placed | cgpa>8.5, skill_depth>0.7)  = 0.91
-  P(placed | cgpa>8.5, skill_depth<0.3)  = 0.54  (the CGPA trap)
-  P(placed | cgpa<7.5, cp_rating>1600)   = 0.78  (skills rescue)
-  P(placed | cgpa<7.0, skill_depth<0.3)  = 0.18
-  P(tech_clear | shortlisted, cp>1400)   = 0.82
-  P(tech_clear | shortlisted, cp==0)     = 0.31
+5. The true per-candidate probabilities (p_shortlist, ...) are kept for
+   diagnostics only (oracle ROC-AUC). Never use them as model features.
+
+6. All three uniform draws are made for every candidate, so the random
+   stream (and therefore every feature) does not depend on the
+   coefficients. This lets app/ml/calibrate_synthetic_data.py fit the
+   coefficients against fixed features.
+
+Calibration (Section 10), fitted by app/ml/calibrate_synthetic_data.py.
+On a 20k-row sample (goal -> achieved):
+  placement score | cgpa>8.5, skill_depth>0.7   0.91 -> 0.83
+  placement score | cgpa>8.5, skill_depth<0.3   0.54 -> 0.43  (CGPA trap)
+  placement score | cgpa<7.5, cp_rating>1600    0.78 -> 0.70  (skills rescue)
+  placement score | cgpa<7.0, skill_depth<0.3   0.18 -> 0.30
+  P(tech_clear | shortlisted, cp>1400)          0.82 -> 0.83
+  P(tech_clear | shortlisted, cp==0)            0.31 -> 0.33
+  P(shortlisted | CGPA trap)                    0.85 -> 0.91  (Sections 3.1/5.6)
+"Placement score" is the overall score (geometric mean of the three stage
+probabilities), the scale of the blueprint's Section 5.6 example. The
+placement rows keep the right order but are compressed toward the middle:
+widening them costs the stage-level targets, and the remaining gap is a
+tension inside the blueprint's targets, not a fitting failure. Reading
+"placed" as the end-to-end product was rejected: it collapses the funnel.
+See the calibration script for details.
 """
 
 import math
@@ -49,12 +65,15 @@ import random
 from dataclasses import dataclass, field
 
 from app.services.feature_engineering import (
+    TargetJD,
     compute_active_applications_normalized,
+    compute_branch_match,
     compute_cgpa_percentile_in_branch,
     compute_cp_rating_normalized,
     compute_project_recency_score,
     compute_resume_completeness,
     compute_skill_depth_score,
+    compute_target_jd_coverage,
 )
 
 CURRENT_YEAR = 2026
@@ -80,35 +99,54 @@ SKILL_POOL_BY_TIER = {
     "expert": ["competitive programming", "distributed systems", "deep learning"],
 }
 
-# Logistic coefficients per funnel stage (calibration pass 4, tuned on a
-# 20k-row sample so subgroup rates are not small-n noise).
-#
-# skill_x_low_cgpa is a deliberate interaction: skill depth counts for more
-# when CGPA standing is low ("skills rescue"). The Section 10 targets
-# cannot all be met by an additive model - solving the subgroup equations
-# needs this term. It is also the kind of non-additive structure tree
-# ensembles (XGBoost) pick up and a linear model cannot.
+_TECH_BRANCHES = ("CSE", "ECE", "Electrical")
+
+# A season's worth of target roles at a college: required skills drawn from
+# the same vocabulary candidates use, plus branch filters. Core-engineering
+# roles are open only to their branch, most software roles to circuit
+# branches, analytics/consulting roles to everyone.
+TARGET_JD_POOL: tuple[TargetJD, ...] = (
+    TargetJD(("java", "c++", "sql", "git", "system design"), _TECH_BRANCHES),
+    TargetJD(("html", "css", "react", "node.js", "git"), ("CSE", "ECE")),
+    TargetJD(("java", "sql", "docker", "aws", "node.js"), _TECH_BRANCHES),
+    TargetJD(("python", "machine learning", "deep learning", "sql")),
+    TargetJD(("excel", "sql", "python", "powerpoint")),
+    TargetJD(("aws", "docker", "kubernetes", "git"), ("CSE", "ECE")),
+    TargetJD(("c++", "competitive programming", "python")),
+    TargetJD(("c", "python", "excel"), ("Electrical", "ECE")),
+    TargetJD(("excel", "ms word", "python"), ("Mechanical",)),
+    TargetJD(("excel", "ms word", "powerpoint"), ("Civil",)),
+    TargetJD(("excel", "python"), ("Chemical",)),
+    TargetJD(("excel", "powerpoint", "sql")),
+    TargetJD(("c", "c++", "python"), ("ECE", "Electrical")),
+    TargetJD(("distributed systems", "system design", "java", "kubernetes"), ("CSE",)),
+    TargetJD(("react", "node.js", "mongodb", "mysql", "git")),
+    TargetJD(("excel", "powerpoint", "python")),
+)
+
+# Logistic coefficients per funnel stage. Fitted by
+# app/ml/calibrate_synthetic_data.py on a 20k-row sample; paste its output
+# here whenever the generator's features change.
 SHORTLIST_COEFS = {
-    "intercept": -5.0,
-    "cgpa_standing": 3.2,
-    "skill_depth": 3.2,
-    "skill_x_low_cgpa": 3.2,
-    "internship_tier": 1.4,
-    "resume_completeness": 1.6,
+    "intercept": -3.76,
+    "cgpa_standing": 3.83,
+    "jd_skill_coverage": 3.57,
+    "resume_completeness": 1.77,
+    "branch_match": 0.75,
 }
 TECHNICAL_COEFS = {
-    "intercept": -2.5,
-    "cp_rating": 3.3,
-    "skill_depth": 1.6,
-    "project_recency": 0.8,
-    "internship_tier": 0.8,
+    "intercept": -2.71,
+    "cp_rating": 2.93,
+    "skill_depth": 3.37,
+    "project_recency": 0.5,
+    "internship_tier": 0.5,
 }
 OFFER_COEFS = {
-    "intercept": -2.2,
-    "technical_score": 2.0,
-    "internship_tier": 1.4,
-    "resume_completeness": 1.0,
-    "active_applications": 1.0,
+    "intercept": -1.97,
+    "technical_score": 3.91,
+    "internship_tier": 0.5,
+    "resume_completeness": 0.5,
+    "active_applications": 0.5,
 }
 
 
@@ -128,6 +166,8 @@ class SyntheticCandidate:
     project_recency_score: float
     resume_completeness: float
     active_applications_normalized: float
+    jd_skill_coverage_ratio: float
+    branch_match: float
     # Latent standing within branch (0-1). Drives the label; the model
     # only sees its empirical estimate, cgpa_percentile_in_branch.
     cgpa_standing: float
@@ -223,16 +263,15 @@ def _sample_parsed_profile(
 
 
 def shortlist_probability(
-    cgpa_standing: float, skill_depth: float, internship_tier: int, resume_completeness: float
+    cgpa_standing: float, jd_skill_coverage: float, resume_completeness: float, branch_match: float
 ) -> float:
     c = SHORTLIST_COEFS
     return _sigmoid(
         c["intercept"]
         + c["cgpa_standing"] * cgpa_standing
-        + c["skill_depth"] * skill_depth
-        + c["skill_x_low_cgpa"] * skill_depth * (1.0 - cgpa_standing)
-        + c["internship_tier"] * internship_tier / 3.0
+        + c["jd_skill_coverage"] * jd_skill_coverage
         + c["resume_completeness"] * resume_completeness
+        + c["branch_match"] * branch_match
     )
 
 
@@ -285,16 +324,21 @@ def generate_synthetic_candidate(rng: random.Random, current_year: int = CURRENT
     parsed_profile = _sample_parsed_profile(rng, skills, project_count, internship_tier)
     resume_completeness = compute_resume_completeness(parsed_profile)
 
+    jd_coverage = compute_target_jd_coverage(skills, list(TARGET_JD_POOL))
+    branch_match = compute_branch_match(branch, list(TARGET_JD_POOL))
+
     # Funnel: each stage's label is drawn only if the previous stage passed.
-    p_shortlist = shortlist_probability(cgpa_standing, skill_depth, internship_tier, resume_completeness)
+    p_shortlist = shortlist_probability(cgpa_standing, jd_coverage, resume_completeness, branch_match)
     p_technical = technical_probability(cp_normalized, skill_depth, project_recency, internship_tier)
     # The offer stage sees the technical round's score; p_technical is
     # that score's simulated stand-in (Sub-Model 2's output at inference).
     p_offer = offer_probability(p_technical, internship_tier, resume_completeness, active_applications_norm)
 
-    shortlisted = rng.random() < p_shortlist
-    technical_cleared = shortlisted and rng.random() < p_technical
-    offer_made = technical_cleared and rng.random() < p_offer
+    # Draw all three uniforms unconditionally (design rule 6)
+    u_shortlist, u_technical, u_offer = rng.random(), rng.random(), rng.random()
+    shortlisted = u_shortlist < p_shortlist
+    technical_cleared = shortlisted and u_technical < p_technical
+    offer_made = technical_cleared and u_offer < p_offer
 
     return SyntheticCandidate(
         branch=branch,
@@ -310,6 +354,8 @@ def generate_synthetic_candidate(rng: random.Random, current_year: int = CURRENT
         project_recency_score=project_recency,
         resume_completeness=resume_completeness,
         active_applications_normalized=active_applications_norm,
+        jd_skill_coverage_ratio=jd_coverage,
+        branch_match=branch_match,
         cgpa_standing=round(cgpa_standing, 4),
         p_shortlist=round(p_shortlist, 4),
         p_technical=round(p_technical, 4),

@@ -30,11 +30,13 @@ class SubModelSpec:
 SHORTLISTING = SubModelSpec(
     key="shortlisting",
     display_name="Resume shortlisting",
+    # Blueprint Section 5.5. jd_skill_coverage_ratio and branch_match are
+    # measured over the candidate's target JDs (the college's active JDs).
     feature_columns=(
         "cgpa_percentile_in_branch",
-        "skill_depth_score",
-        "internship_tier",
         "resume_completeness",
+        "jd_skill_coverage_ratio",
+        "branch_match",
     ),
     target_column="shortlisted",
     oracle_column="p_shortlist",

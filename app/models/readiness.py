@@ -33,7 +33,7 @@ class FeatureImpact(BaseModel):
     label: str
     value_display: str
     overall_points: float = Field(
-        description="This feature's share of (overall readiness - reference overall readiness), "
+        description="This feature's share of (overall placement score - reference score), "
         "summed over every stage that uses it. Shares are taken in log space, so all "
         "features' overall_points add up exactly to that difference"
     )
@@ -50,9 +50,13 @@ class ReadinessResult(BaseModel):
         description="Top recommendation (blueprint Section 5.6): the bottleneck stage and what to fix first"
     )
     overall_readiness: float = Field(
+        description="Overall placement score: geometric mean of the three stage probabilities "
+        "(the cube root of end_to_end_probability). Stored as readiness_scores.overall_score"
+    )
+    reference_overall_readiness: float = Field(description="Overall placement score of the reference candidate")
+    end_to_end_probability: float = Field(
         description="P(shortlisted) x P(technical | shortlisted) x P(offer | technical)"
     )
-    reference_overall_readiness: float = Field(description="Overall readiness of the reference candidate")
     stages: list[StageExplanation]
     feature_impacts: list[FeatureImpact] = Field(
         description="Every feature's effect on overall readiness, most negative first"

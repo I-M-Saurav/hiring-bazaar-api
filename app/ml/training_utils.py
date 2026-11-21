@@ -33,13 +33,23 @@ N_FOLDS = 5
 SYNTHETIC_DATA_PATH = "data/synthetic_candidates.csv"
 
 
-def build_model() -> xgb.XGBClassifier:
+def build_model(n_features: int) -> xgb.XGBClassifier:
     """
-    Shallow trees with shrinkage. With a few hundred rows and four
-    features, depth 3 can express pairwise interactions (for example skill
-    depth x CGPA standing) without memorising noise.
+    Shallow trees with shrinkage. With a few thousand rows and four
+    features, depth 3 can express pairwise interactions without memorising
+    noise.
+
+    Monotone constraints (+1 on every feature): every readiness feature is
+    defined so that more is better (higher CGPA standing, more skill
+    coverage, a higher CP rating, a better internship ...). Without the
+    constraint, trees can learn small non-monotonic wiggles from noise, and
+    SHAP then faithfully reports them, e.g. telling a student that their
+    82% technical readiness is hurting their offer chances. Constraining
+    the shape removes that class of nonsensical explanation, and is a
+    standard XGBoost option rather than a hand-written rule.
     """
     return xgb.XGBClassifier(
+        monotone_constraints=tuple([1] * n_features),
         n_estimators=200,
         max_depth=3,
         learning_rate=0.05,
@@ -57,7 +67,7 @@ def cross_validated_auc(X: pd.DataFrame, y: pd.Series) -> tuple[float, float]:
     cv = StratifiedKFold(n_splits=N_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     scores: list[float] = []
     for train_idx, test_idx in cv.split(X, y):
-        model = build_model()
+        model = build_model(X.shape[1])
         model.fit(X.iloc[train_idx], y.iloc[train_idx])
         scores.append(roc_auc_score(y.iloc[test_idx], model.predict_proba(X.iloc[test_idx])[:, 1]))
     return float(np.mean(scores)), float(np.std(scores))
@@ -73,7 +83,7 @@ def out_of_fold_probabilities(X: pd.DataFrame, y: pd.Series) -> pd.Series:
     cv = StratifiedKFold(n_splits=N_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     oof = pd.Series(np.nan, index=X.index, dtype=float)
     for train_idx, test_idx in cv.split(X, y):
-        model = build_model()
+        model = build_model(X.shape[1])
         model.fit(X.iloc[train_idx], y.iloc[train_idx])
         oof.iloc[test_idx] = model.predict_proba(X.iloc[test_idx])[:, 1]
     return oof
@@ -107,7 +117,7 @@ def train_and_report(
     print(f"{N_FOLDS}-fold CV ROC-AUC: {cv_mean:.4f} +/- {cv_std:.4f}\n")
 
     train_df, test_df = train_test_split(df, test_size=0.2, random_state=RANDOM_STATE, stratify=y)
-    model = build_model()
+    model = build_model(len(feature_columns))
     model.fit(train_df[feature_columns], train_df[target_column])
 
     y_test = test_df[target_column]
